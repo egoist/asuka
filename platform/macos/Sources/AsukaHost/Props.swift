@@ -487,7 +487,9 @@ func asukaStrings(_ b: [UInt8]) -> [String] {
         CATransaction.commit()
     }
 
-    /// Puts an NSVisualEffectView behind the view's content.
+    /// Puts an NSVisualEffectView behind the view's content: it blurs what's
+    /// under it in the window, or, in a transparent window (`transparent:
+    /// true`), the desktop behind the window, as a frosted window does.
     func setMaterial(_ n: AsukaNode, _ m: AsukaMaterial) {
         guard let v = n.view else { return }
         if m == .none {
@@ -496,7 +498,7 @@ func asukaStrings(_ b: [UInt8]) -> [String] {
             return
         }
         if n.effect == nil {
-            let e = NSVisualEffectView(frame: CGRect(origin: .zero, size: n.frame.size))
+            let e = AsukaMaterialView(frame: CGRect(origin: .zero, size: n.frame.size))
             e.blendingMode = .withinWindow
             e.state = .active
             v.addSubview(e, positioned: .below, relativeTo: nil)
@@ -711,4 +713,15 @@ private var unscaledStyleFonts: [Int32: NSFont] = [:]
     let f = NSFont.preferredFont(forTextStyle: ts, options: [:])
     unscaledStyleFonts[s] = f
     return f
+}
+
+/// A material's effect view: within its window it blurs the window's
+/// content; in a window that isn't opaque (a transparent Window), what's
+/// behind the window, since there the window has nothing under it to blur.
+final class AsukaMaterialView: NSVisualEffectView {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let w = window else { return }
+        blendingMode = w.isOpaque ? .withinWindow : .behindWindow
+    }
 }

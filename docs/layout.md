@@ -413,7 +413,9 @@ View { padding: [4, 10]; radius: 12; background: tint.opacity(0.15); Text("New")
   iOS's materials: `.ultraThin`, `.thin`, `.regular`, `.thick`, `.bar`.
   - iOS: `UIVisualEffectView`'s blurs.
   - macOS: an `NSVisualEffectView` behind the view's content, blurring
-    what's behind it in the window.
+    what's behind it in the window; in a transparent window
+    (`transparent: true`), what's behind the window, the desktop
+    showing through frosted.
   - Windows: Fluent's acrylic, which Asuka draws: what's behind the
     view, blurred and tinted light or dark.
   - The web: CSS's `backdrop-filter`, a blur and saturation.
