@@ -1327,10 +1327,23 @@ func (c *Checker) closureCall(e *syntax.CallExpr, fun syntax.Expr, t Type) Type 
 	}
 	c.info.Calls[e] = &Call{Kind: CallClosure, Recv: fun, Args: args, Result: ft.Result, RecvType: ft}
 	c.callEffectsWhy(e, exprName(fun), ft.Async, ft.Throws, c.inferredFx[ft])
-	if c.ctx != nil {
+	if c.ctx != nil && !c.isLocalFn(fun) {
 		c.ctx.readsState = true // what it does isn't known here
 	}
 	return ft.Result
+}
+
+// isLocalFn reports whether fun names a fn declared in a block. What its
+// body reads is already its maker's (a closure's reads are), so a call of
+// it reads nothing more: a fn that walks a tree with a local fn over its
+// own vars stays a value spawn can call.
+func (c *Checker) isLocalFn(fun syntax.Expr) bool {
+	id, ok := fun.(*syntax.Ident)
+	if !ok {
+		return false
+	}
+	v, ok := c.info.Uses[id].(*Var)
+	return ok && v.Kind == LocalFnVar
 }
 
 // methodCall is x.name(…) on a value.

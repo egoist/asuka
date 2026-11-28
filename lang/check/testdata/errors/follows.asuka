@@ -46,6 +46,35 @@ async fn spawns() -> int {
   return await t
 }
 
+// A local fn over the function's own vars reads no state: spawn calls
+// the function that declares it.
+struct Node {
+  size: int
+  children: [Node] = []
+}
+
+fn total(root: Node) -> int {
+  var sum = 0
+  fn walk(n: Node) {
+    sum += n.size
+    for c in n.children { walk(c) }
+  }
+  walk(root)
+  return sum
+}
+
+async fn spawnsWalk(root: Node) -> int = await spawn { total(root) }
+
+// One that reads state does, through the fn that declares it.
+fn totalShared(root: Node) -> int {
+  var sum = 0
+  fn walk(n: Node) { sum += n.size + shared }
+  walk(root)
+  return sum
+}
+
+async fn spawnsShared(root: Node) -> int = await spawn { totalShared(root) } // ERROR "spawn calls totalShared, which reads state"
+
 // A state's own name in its initializer is its current value.
 component Selves(items: [string]) {
   state picked: string? = if let p = picked, items.contains(p) { p } else { items.first() }
