@@ -325,15 +325,39 @@ static void cell_put(void *p, ak_val v) {
 	}
 }
 
+static uint32_t path_kinds(const uint8_t *p, uint32_t n, uint8_t *kinds);
+
+enum { PATH_STEPS = 256, PATH_ARGS = 32 };
+
+// args_copy copies a path's arguments (args points at the VM's
+// registers) into buf, or a block it allocates (*heap, which the caller
+// frees), for a read that runs code before it reads them: a follow's
+// initializer or a memo, which may grow the VM's stack and move the
+// registers from under args.
+static const ak_val *args_copy(const uint8_t *p, uint32_t n, const ak_val *args, ak_val *buf, ak_val **heap) {
+	*heap = NULL;
+	uint32_t na = p ? path_kinds(p, n, NULL) : 0;
+	if (!na) return args;
+	ak_val *to = buf;
+	if (na > PATH_ARGS) to = *heap = ak_alloc(sizeof(ak_val) * na);
+	memcpy(to, args, sizeof(ak_val) * na);
+	return to;
+}
+
 ak_val ak_vm_cell_path(void *p, const uint8_t *path, uint32_t n, const ak_val *args, bool len) {
 	cell *c = p;
 	ak_val out = {0};
 	if (AK_UNLIKELY(is_follow(c))) {
-		// Read whole (its ak_follow), and the path in its value.
+		// Read whole (its ak_follow), and the path in its value. Bringing
+		// it up to date may run its initializer: the arguments first.
+		ak_val abuf[PATH_ARGS], *heap;
+		const ak_val *a = args_copy(path, n, args, abuf, &heap);
 		ak_val v = follow_get((follow *)c, true);
-		if (ak_error_pending()) return out;
-		ak_path_read(NULL, NULL, v, (ak_kind)c->kind, path, n, args, len, false, &out);
-		ak_release_val(v, (ak_kind)c->kind);
+		if (!ak_error_pending()) {
+			ak_path_read(NULL, NULL, v, (ak_kind)c->kind, path, n, a, len, false, &out);
+			ak_release_val(v, (ak_kind)c->kind);
+		}
+		if (heap) ak_free(heap);
 		return out;
 	}
 	ak_path_read(&c->paths, &c->node, c->v, (ak_kind)c->kind, path, n, args, len, ak_tracking(), &out);
@@ -978,15 +1002,18 @@ ak_val ak_vm_acc_row(void *base, void *index, ak_kind k, ak_effect *eff) {
 // read_below reads the path p below what a (not a path's) reads: it,
 // whole, then the path in its value, untracked.
 static ak_val read_below(acc *a, const uint8_t *p, uint32_t n, const ak_val *args) {
+	// Reading a may run code (a memo's, a follow's): the arguments first.
+	ak_val abuf[PATH_ARGS], *heap;
+	const ak_val *own = args_copy(p, n, args, abuf, &heap);
 	ak_val v = ak_vm_acc_get(a);
-	if (ak_error_pending()) return (ak_val){0};
 	ak_val out = {0};
-	ak_path_read(NULL, NULL, v, (ak_kind)a->kind, p, n, args, false, false, &out);
-	ak_release_val(v, (ak_kind)a->kind);
+	if (!ak_error_pending()) {
+		ak_path_read(NULL, NULL, v, (ak_kind)a->kind, p, n, own, false, false, &out);
+		ak_release_val(v, (ak_kind)a->kind);
+	}
+	if (heap) ak_free(heap);
 	return out;
 }
-
-enum { PATH_STEPS = 256, PATH_ARGS = 32 };
 
 // row_read reads ap's path past its row's item, then p, in the item as
 // its for last placed it: an untracked read while the row's place may
@@ -1001,11 +1028,13 @@ static ak_val row_read(apath *ap, const uint8_t *p, uint32_t n, const ak_val *ar
 	ak_val *all = ta <= PATH_ARGS ? abuf : ak_alloc(sizeof(ak_val) * (ta ? ta : 1));
 	if (sn) memcpy(steps, ap->steps + ap->row_n, sn);
 	if (n) memcpy(steps + sn, p, n);
+	// The arguments first: reading a cell may run a follow's initializer,
+	// which may move the VM's registers from under args.
+	for (uint32_t i = 0; i < na; i++) all[sa + i] = args[i];
 	for (uint32_t i = 0; i < sa; i++) {
 		uint32_t j = ap->row_a + i;
 		all[i] = ap->kinds[j] == AK_K_VOID ? ak_vm_cell_get(ap->args[j].p, false) : ap->args[j];
 	}
-	for (uint32_t i = 0; i < na; i++) all[sa + i] = args[i];
 	ak_val out = {0};
 	rowinfo *ri = row_info(ap->row);
 	ak_path_read(NULL, NULL, ri->last, (ak_kind)ri->ik, steps, tn, all, false, false, &out);
@@ -1027,11 +1056,13 @@ static ak_val apath_read(apath *ap, ak_kind k, const uint8_t *p, uint32_t n, con
 	ak_val *all = ta <= PATH_ARGS ? abuf : ak_alloc(sizeof(ak_val) * ta);
 	memcpy(steps, ap->steps, ap->n);
 	if (n) memcpy(steps + ap->n, p, n);
+	// The arguments first: reading a cell may run a follow's initializer,
+	// which may move the VM's registers from under args.
+	for (uint32_t i = 0; i < na; i++) all[ap->nargs + i] = args[i];
 	for (uint32_t i = 0; i < ap->nargs; i++) {
 		if (ap->kinds[i] == AK_K_VOID) all[i] = ak_vm_cell_get(ap->args[i].p, true);  // an int: nothing to release
 		else all[i] = ap->args[i];
 	}
-	for (uint32_t i = 0; i < na; i++) all[ap->nargs + i] = args[i];
 	ak_val out;
 	acc *r = acc_of(ap->root);
 	if (r) out = read_below(r, steps, tn, all);

@@ -1,0 +1,36 @@
+// A path read of a state that follows, whose initializer runs at the
+// read and grows the VM's stack: the path's arguments (in the reader's
+// registers) are read after it, from where they are then.
+state seed = 1
+
+fn deep(n: int) -> int = if n == 0 { 0 } else { 1 + deep(n - 1) }
+
+fn made(s: int) -> [string: int] {
+  let d = deep(5000)
+  return ["account-one:<179589583026.32418.5887548286203796757@studio.example>": s + d - d, "two": 2]
+}
+
+store Counts {
+  pub state seen: [string: int] = made(seed)
+
+  pub fn get(key: string) -> int = seen[key] ?? 0
+  pub fn bump(key: string) { seen[key] = get(key) + 1 }
+}
+
+test "a follow's path read after its initializer runs" {
+  let c = Counts()
+  let key = "account-one:<" + "179589583026.32418.5887548286203796757@studio.example>"
+  print(c.get(key))
+  c.bump(key)
+  print(c.get(key))
+  seed = 7
+  print(c.get(key))
+  print(c.get("two"))
+}
+
+// Output:
+// 1
+// 2
+// 7
+// 2
+// ok a follow's path read after its initializer runs
