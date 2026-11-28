@@ -1292,7 +1292,7 @@ export class Navigation {
     n.win.cfg = cfg;
     // A flyout and a panel are frameless: no title bar, not moved.
     const flyout = !!(cfg.flags & Flag.Flyout), frameless = flyout || !!(cfg.flags & Flag.Panel);
-    const hiddenBar = !frameless && cfg.titleBar === TitleBar.Hidden;
+    const hiddenBar = !frameless && cfg.titleBar !== TitleBar.Default;
     const barH = 36, bar = hiddenBar || frameless ? 0 : barH;
     const w = Math.min(n.win.width || (flyout ? 320 : 480), c.width - 16), h = Math.min((n.win.height || (flyout ? 400 : 600)) + bar, c.height - 16);
     n.win = { ...n.win, w, h, x: 0, y: 0, bar, safeTop: hiddenBar ? barH : 0, maxWidth: cfg.maxWidth, maxHeight: cfg.maxHeight,

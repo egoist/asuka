@@ -968,6 +968,7 @@ public enum AsukaPlacement: Int32 {
 public enum AsukaTitleBar: Int32 {
     case `default` = 0
     case hidden = 1
+    case inset = 2
 }
 
 public enum AsukaSnackbarDuration: Int32 {

@@ -1082,7 +1082,7 @@ native component Window() {
   prop maximized: bool
   /// opens in full screen
   prop fullScreen: bool
-  /// .hidden: the content goes under the title bar, the window's buttons over it (environment().safeTop is the bar's height)
+  /// .hidden: the content goes under the title bar, the window's buttons over it (environment().safeTop is the bar's height); .inset: hidden too, with a Mac's window buttons inset in a taller bar (a unified toolbar's; safeTop is the strip centered on them), as an app that draws its own title bar has them
   prop titleBar: TitleBar
   /// fills the window behind its content (none: the platform's)
   prop background: Color

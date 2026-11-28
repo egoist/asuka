@@ -93,7 +93,7 @@ wh_wctl *wh_ctl_for(node *n) {
 void wh_configure(wh_wctl *c) {
 	LONG_PTR cur = GetWindowLongPtrW(c->hwnd, GWL_STYLE);
 	SetWindowLongPtrW(c->hwnd, GWL_STYLE, (LONG_PTR)wh_ctl_style(c) | (cur & (WS_VISIBLE | WS_MINIMIZE | WS_MAXIMIZE)));
-	if (c->cfg.title_bar == AK_TITLE_BAR_HIDDEN && !c->hidden && !wh_frameless(c)) wh_hide_title_bar(c);
+	if (c->cfg.title_bar != AK_TITLE_BAR_DEFAULT && !c->hidden && !wh_frameless(c)) wh_hide_title_bar(c);
 	wh_configure_frameless(c);
 	SetWindowPos(c->hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 	HMENU sys = GetSystemMenu(c->hwnd, FALSE);

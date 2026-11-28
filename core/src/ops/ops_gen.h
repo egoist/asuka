@@ -1472,7 +1472,8 @@ enum {
 enum {
 	AK_TITLE_BAR_DEFAULT = 0,
 	AK_TITLE_BAR_HIDDEN = 1,
-	AK_TITLE_BAR_COUNT = 2,
+	AK_TITLE_BAR_INSET = 2,
+	AK_TITLE_BAR_COUNT = 3,
 };
 
 // SnackbarDuration.

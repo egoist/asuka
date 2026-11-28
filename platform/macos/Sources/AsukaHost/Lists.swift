@@ -602,10 +602,12 @@ struct AsukaListRow {
     }
 
     /// Gives a header row of a plain list the window's background, so the
-    /// rows it's pinned over don't show through.
+    /// rows it's pinned over don't show through. A bare list's header draws
+    /// what's behind it itself (its view's background), as its rows do:
+    /// the window's color would be a band across whatever the app drew.
     func headerBackground(_ rv: AsukaRowView) {
         guard rv.row >= 0, rv.row < rows.count else { return }
-        if rows[rv.row].header && sticky {
+        if rows[rv.row].header && sticky && appearance != .bare {
             rt.withAppearance(n) { rv.view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor }
         } else {
             rv.view.layer?.backgroundColor = nil

@@ -579,7 +579,7 @@ var Schema = SchemaDef{
 		{Name: "EdgeEffect", Values: []string{"Automatic", "Soft", "Hard"}},
 		{Name: "WindowAction", Values: []string{"Show", "Hide", "Focus", "Minimize", "Maximize", "Restore", "Fullscreen", "ExitFullscreen", "Center", "Size", "Position", "AlwaysOnTop", "NotAlwaysOnTop", "Close", "ClickThrough", "NotClickThrough", "Fit"}},
 		{Name: "Placement", Values: []string{"Bottom", "BottomStart", "BottomEnd", "Top", "TopStart", "TopEnd", "Right", "RightStart", "RightEnd", "Left", "LeftStart", "LeftEnd"}},
-		{Name: "TitleBar", Values: []string{"Default", "Hidden"}},
+		{Name: "TitleBar", Values: []string{"Default", "Hidden", "Inset"}},
 		{Name: "SnackbarDuration", Values: []string{"Short", "Long", "Indefinite"}},
 		{Name: "LocationAction", Values: []string{"Replace", "Push", "Back", "Forward"}},
 		{Name: "DevErrorAction", Values: []string{"Dismiss", "Reload"}},

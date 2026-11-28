@@ -47,7 +47,7 @@ final class AsukaSplitDetail: AsukaView {
         var top: CGFloat = 0
         // Under a title bar the app hid, the content is the app's to place
         // (its screens' safe area says where the bar is).
-        let hidden = MainActor.assumeIsolated { AsukaRuntime.shared.win(of: window)?.cfg.titleBar == .hidden }
+        let hidden = MainActor.assumeIsolated { AsukaRuntime.shared.win(of: window)?.cfg.titleBar.hidesBar ?? false }
         if #available(macOS 11.0, *), !hidden { top = safeAreaInsets.top }
         let r = CGRect(x: 0, y: top, width: bounds.width, height: max(bounds.height - top, 0))
         if v.frame != r { v.frame = r }

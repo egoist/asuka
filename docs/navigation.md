@@ -1175,7 +1175,7 @@ handle's actions, below, but `title`, `alwaysOnTop`, `clickThrough`,
 | `x`, `y` | its frame's top left on the screen, in points from the main display's top left; with both 0 the main window is centered and a `Window` cascades (`center: true` centers it) |
 | `resizable`, `minimizable`, `maximizable`, `closable` | false takes the user's abilities away: resizing it, and its buttons |
 | `alwaysOnTop` | keeps it above other apps' windows |
-| `titleBar` | `.hidden` lays the content out under the title bar, to the window's top edge, the window buttons over it |
+| `titleBar` | `.hidden` lays the content out under the title bar, to the window's top edge, the window buttons over it; `.inset` does too, with a Mac's buttons inset in a taller strip (a unified toolbar's), `safeTop` the strip centered on them, for an app that draws its own title bar there: its controls centered in `safeTop` line up with the buttons (elsewhere it's `.hidden`) |
 | `background`, `transparent` | the window's color behind its content, or none, so what's behind it shows where the content draws nothing |
 | `hidden` | opens it without showing it: `w.show()` shows it |
 | `skipTaskbar` | leaves it out of the taskbar (Windows) and the Window menu (macOS) |

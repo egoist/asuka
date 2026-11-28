@@ -148,7 +148,7 @@ extension AsukaWindowConfig {
         if c.flags.contains(.fixedSize) { m.remove(.resizable) }
         if c.flags.contains(.noClose) { m.remove(.closable) }
         if c.flags.contains(.noMinimize) { m.remove(.miniaturizable) }
-        if c.titleBar == .hidden { m.insert(.fullSizeContentView) }
+        if c.titleBar.hidesBar { m.insert(.fullSizeContentView) }
         return m
     }
 
@@ -173,9 +173,21 @@ extension AsukaWindowConfig {
             x.shell.placed = c.flags.contains(.positioned) || c.flags.contains(.centered)
         }
         if c.flags.contains(.clickThrough) { setClickThrough(x, true) }
-        if c.titleBar == .hidden && !c.floating {
+        if c.titleBar.hidesBar && !c.floating {
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
+        }
+        // Inset: the buttons centered in a unified toolbar's taller strip,
+        // an empty toolbar that the screens' own replaces while they have one.
+        if #available(macOS 11.0, *), c.titleBar == .inset, !c.floating, w.toolbar == nil {
+            let t = NSToolbar(identifier: "asuka.inset.\(w.windowNumber)")
+            t.allowsUserCustomization = false
+            t.showsBaselineSeparator = false
+            // The style first: a toolbar set under the expanded style lays
+            // the title bar out a row taller, and the room reported with it.
+            w.toolbarStyle = .unified
+            w.toolbar = t
+            layoutChanged(x)
         }
         w.standardWindowButton(.zoomButton)?.isEnabled = !c.flags.contains(.noMaximize) && !c.flags.contains(.fixedSize)
         if c.maxWidth > 0 || c.maxHeight > 0 {
@@ -537,7 +549,14 @@ extension AsukaWindowConfig {
     /// The room a hidden title bar's strip (and a toolbar in it) takes over
     /// w's content: what the content lays out under.
     func safeTop(_ w: AsukaWin) -> Float {
-        guard w.cfg.titleBar == .hidden, !w.window.styleMask.contains(.fullScreen) else { return 0 }
+        guard w.cfg.titleBar.hidesBar, !w.window.styleMask.contains(.fullScreen) else { return 0 }
+        // Inset: the strip centered on the window's buttons, which AppKit
+        // places in a unified toolbar's bar (taller than that on macOS 26,
+        // the buttons nearer its top): twice their middle's depth.
+        if w.cfg.titleBar == .inset, let b = w.window.standardWindowButton(.closeButton), let bar = b.superview, bar.frame.height > 0 {
+            let mid = bar.isFlipped ? b.frame.midY : bar.frame.height - b.frame.midY
+            return Float((2 * mid).rounded())
+        }
         let b = w.content.bounds.height
         let l = w.window.contentLayoutRect.height
         return Float(max(b - l, 0))

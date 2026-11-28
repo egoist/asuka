@@ -38,7 +38,7 @@ node *lx_window_node(win *w) {
 // above the content: none with a hidden title bar, the content going
 // under it.
 int lx_header_room(win *w) {
-	if (w->cfg.title_bar == AK_TITLE_BAR_HIDDEN || lx_frameless(w)) return 0;
+	if (w->cfg.title_bar != AK_TITLE_BAR_DEFAULT || lx_frameless(w)) return 0;
 	return AK_HEADER_HEIGHT;
 }
 
@@ -94,7 +94,7 @@ void lx_window_css(win *w) {
 		ak_buf_printf(&css, "window#%s, window#%s toolbarview { background: none; background-color: transparent; }\n", sel, sel);
 	else if (c->background && lx_resolve(c->background, &col))
 		ak_buf_printf(&css, "window#%s { background-color: rgba(%d,%d,%d,%g); }\n", sel, (int)(col.red * 255 + 0.5f), (int)(col.green * 255 + 0.5f), (int)(col.blue * 255 + 0.5f), col.alpha);
-	if (c->title_bar == AK_TITLE_BAR_HIDDEN)
+	if (c->title_bar != AK_TITLE_BAR_DEFAULT)
 		ak_buf_printf(&css, "window#%s toolbarview > .top-bar, window#%s headerbar { background: none; background-color: transparent; box-shadow: none; }\n", sel, sel);
 	if (!css.len && !w->css) {
 		ak_buf_free(&css);
@@ -144,7 +144,7 @@ void lx_configure(win *w, const ak_window_config *c0) {
 		adw_header_bar_set_decoration_layout(w->header, l);
 		free(l);
 	}
-	bool hidden = c.title_bar == AK_TITLE_BAR_HIDDEN;
+	bool hidden = c.title_bar != AK_TITLE_BAR_DEFAULT;
 	adw_toolbar_view_set_extend_content_to_top_edge(w->toolbar, hidden);
 	adw_header_bar_set_show_title(w->header, !hidden);
 	if (hidden) {

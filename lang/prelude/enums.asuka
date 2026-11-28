@@ -293,6 +293,7 @@ enum PopoverPlacement {
 enum TitleBar {
   default
   hidden
+  inset
 }
 
 enum SnackbarDuration {

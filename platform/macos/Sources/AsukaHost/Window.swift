@@ -268,3 +268,8 @@ struct AsukaWindowConfig: Equatable {
 }
 
 private var appearanceObservation: NSKeyValueObservation?
+
+extension AsukaTitleBar {
+    /// The content goes under the title bar: hidden, or inset.
+    var hidesBar: Bool { self != .default }
+}

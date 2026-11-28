@@ -604,7 +604,7 @@ var Elements = []Element{
 		{Name: "transparent", Type: "bool", Doc: "what's behind the window shows where the content draws nothing (macOS, Linux with a compositor)"},
 		{Name: "maximized", Type: "bool", Doc: "opens maximized"},
 		{Name: "fullScreen", Type: "bool", Doc: "opens in full screen"},
-		{Name: "titleBar", Type: "TitleBar", Doc: ".hidden: the content goes under the title bar, the window's buttons over it (environment().safeTop is the bar's height)"},
+		{Name: "titleBar", Type: "TitleBar", Doc: ".hidden: the content goes under the title bar, the window's buttons over it (environment().safeTop is the bar's height); .inset: hidden too, with a Mac's window buttons inset in a taller bar (a unified toolbar's; safeTop is the strip centered on them), as an app that draws its own title bar has them"},
 		{Name: "background", Type: "Color", Doc: "fills the window behind its content (none: the platform's)"},
 		{Name: "child", Type: "bool", Doc: "belongs to the window it's declared in: stays above it, closes with it"},
 		{Name: "modal", Type: "bool", Doc: "a child that blocks the window it's declared in while it's open (on a Mac, a sheet of it)"},

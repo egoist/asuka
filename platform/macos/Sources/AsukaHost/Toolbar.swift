@@ -104,6 +104,7 @@ private let actionPrefix = "asuka.action."
         guard let stack else {
             if c.toolbar != nil {
                 w.window.toolbar = nil
+                if w.cfg.titleBar == .inset { configure(w, w.cfg) }
                 c.toolbar = nil
                 releaseBarMenus(c)
                 c.searchField = nil
@@ -114,7 +115,7 @@ private let actionPrefix = "asuka.action."
         let split = windowSplit(w)
         // Its content to the top edge while it's a split view's (and when
         // the app hid the title bar); under the title bar otherwise.
-        let full = split != nil || w.cfg.titleBar == .hidden
+        let full = split != nil || w.cfg.titleBar.hidesBar
         if full != w.window.styleMask.contains(.fullSizeContentView) {
             if full { w.window.styleMask.insert(.fullSizeContentView) } else { w.window.styleMask.remove(.fullSizeContentView) }
             if w.isMain { environmentChanged() } else { windowContentResized(w) }

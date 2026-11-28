@@ -465,7 +465,7 @@ static const char *const enum_ScrollAnchor[] = {"Top", "Bottom"};
 static const char *const enum_EdgeEffect[] = {"Automatic", "Soft", "Hard"};
 static const char *const enum_WindowAction[] = {"Show", "Hide", "Focus", "Minimize", "Maximize", "Restore", "Fullscreen", "ExitFullscreen", "Center", "Size", "Position", "AlwaysOnTop", "NotAlwaysOnTop", "Close", "ClickThrough", "NotClickThrough", "Fit"};
 static const char *const enum_Placement[] = {"Bottom", "BottomStart", "BottomEnd", "Top", "TopStart", "TopEnd", "Right", "RightStart", "RightEnd", "Left", "LeftStart", "LeftEnd"};
-static const char *const enum_TitleBar[] = {"Default", "Hidden"};
+static const char *const enum_TitleBar[] = {"Default", "Hidden", "Inset"};
 static const char *const enum_SnackbarDuration[] = {"Short", "Long", "Indefinite"};
 static const char *const enum_LocationAction[] = {"Replace", "Push", "Back", "Forward"};
 static const char *const enum_DevErrorAction[] = {"Dismiss", "Reload"};
@@ -516,7 +516,7 @@ const ak_enum_info ak_enums[AK_ENUM_COUNT] = {
 	{"EdgeEffect", enum_EdgeEffect, 3},
 	{"WindowAction", enum_WindowAction, 17},
 	{"Placement", enum_Placement, 12},
-	{"TitleBar", enum_TitleBar, 2},
+	{"TitleBar", enum_TitleBar, 3},
 	{"SnackbarDuration", enum_SnackbarDuration, 3},
 	{"LocationAction", enum_LocationAction, 4},
 	{"DevErrorAction", enum_DevErrorAction, 2},

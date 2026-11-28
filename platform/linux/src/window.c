@@ -173,7 +173,7 @@ void lx_win_env(win *w, ak_environment *env) {
 		if (s) env->scale = gdk_surface_get_scale ? (float)gdk_surface_get_scale(s) : (float)gdk_surface_get_scale_factor(s);
 	}
 	if (env->scale <= 0) env->scale = 1;
-	if (w->cfg.title_bar == AK_TITLE_BAR_HIDDEN) {
+	if (w->cfg.title_bar != AK_TITLE_BAR_DEFAULT) {
 		// The content goes under the header bar: SafeArea keeps clear of
 		// it, its window buttons.
 		int top = adw_toolbar_view_get_top_bar_height(w->toolbar);
