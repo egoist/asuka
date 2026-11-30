@@ -53,7 +53,9 @@ static zexact_ptrtable *ptr_table(void) {
 	zexact_ptrtable *t = atomic_load(&ptrs);
 	if (!t) {
 		zexact_ptrtable *made = zexact_ptrtable_new();  // garbage collected: a loser's goes
-		t = atomic_compare_exchange_strong(&ptrs, &t, made) ? made : t;
+		// The winner's read again, not taken from the expected value
+		// (rt/obj.c's ak_constant_put says why).
+		t = atomic_compare_exchange_strong(&ptrs, &t, made) ? made : atomic_load(&ptrs);
 	}
 	return t;
 }

@@ -29,7 +29,9 @@ static zexact_ptrtable *handle_table(void) {
   zexact_ptrtable *t = atomic_load(&handles);
   if (!t) {
     zexact_ptrtable *made = zexact_ptrtable_new();  // garbage collected: a loser's goes
-    t = atomic_compare_exchange_strong(&handles, &t, made) ? made : t;
+    // The winner's read again: Fil-C 0.687 hands back the expected value
+    // without its capability when threads race.
+    t = atomic_compare_exchange_strong(&handles, &t, made) ? made : atomic_load(&handles);
   }
   return t;
 }

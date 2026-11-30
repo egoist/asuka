@@ -456,8 +456,14 @@ ak_enum *ak_enum_new(const ak_shape *s, uint16_t ci) {
 		void **tab = ak_constant_get(&ms->singletons);
 		if (!tab) {
 			void **made = ak_alloc(sizeof(ak_enum *) * s->ncases);
-			if (__atomic_compare_exchange_n(&ms->singletons, (void **)&tab, made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) tab = made;
-			else ak_free(made);
+			void *none = NULL;
+			if (__atomic_compare_exchange_n(&ms->singletons, &none, made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+				tab = made;
+			} else {
+				// Another thread's, read again (ak_constant_put says why).
+				ak_free(made);
+				tab = ak_constant_get(&ms->singletons);
+			}
 		}
 		ak_enum *e = ak_constant_get(&tab[ci]);
 		if (e) return e;
@@ -1082,13 +1088,17 @@ void ak_frozen_free(ak_frozen *made) {
 void *ak_constant_put(void **slot, void *v) {
 	ak_frozen made = {0};
 	ak_freeze((ak_val){.p = v}, AK_K_REF, &made);
-	void *had = NULL;
-	if (__atomic_compare_exchange_n(slot, &had, v, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+	void *none = NULL;
+	if (__atomic_compare_exchange_n(slot, &none, v, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
 		ak_vec_free(&made);
 		return v;
 	}
 	ak_frozen_free(&made);  // nothing else saw it
-	return had;
+	// The one another thread put there, read again rather than taken from
+	// the exchange's expected value: Fil-C 0.687 hands that back without
+	// its capability when threads race (CI's filc job, rt_test's
+	// constants_made_once_across_threads).
+	return ak_constant_get(slot);
 }
 
 // ---- Errors ----
