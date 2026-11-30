@@ -19,6 +19,7 @@ import (
 // with ASUKA_WATCH_SIM naming a booted watch simulator, the watch
 // simulator's build of them (arm64) runs there, on watchOS's libraries.
 func TestCWatchOS(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("watchOS builds need Xcode")
 	}

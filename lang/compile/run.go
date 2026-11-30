@@ -163,8 +163,11 @@ func RunCOptions(m *bytecode.Module, o cbuild.RunnerOptions, test bool, pattern 
 		return "", err
 	}
 	defer os.RemoveAll(dir)
-	app := filepath.Join(dir, "app.c")
-	if err := os.WriteFile(app, src, 0o644); err != nil {
+	// At a path its content names (the build cache's), so that its
+	// object is found again on a later run: the object cache keys on a
+	// source's directory, and a temporary one is new each time.
+	app, err := cbuild.CacheFile("app", "app.c", src)
+	if err != nil {
 		return "", err
 	}
 	o.Extra, o.Dir, o.Builtins = []string{app}, dir, m.Builtins
@@ -250,8 +253,11 @@ func RunMainC(m *bytecode.Module, sanitize bool, o MainOptions) (MainRun, error)
 		return MainRun{}, err
 	}
 	defer os.RemoveAll(dir)
-	app := filepath.Join(dir, "app.c")
-	if err := os.WriteFile(app, src, 0o644); err != nil {
+	// At a path its content names (the build cache's), so that its
+	// object is found again on a later run: the object cache keys on a
+	// source's directory, and a temporary one is new each time.
+	app, err := cbuild.CacheFile("app", "app.c", src)
+	if err != nil {
 		return MainRun{}, err
 	}
 	var f *cbuild.Foreign

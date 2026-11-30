@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/egoist/asuka/internal/cbuild"
@@ -27,7 +28,10 @@ import (
 
 var updateKnown = flag.Bool("update-known", false, "rewrite core/test/testdata/css/known_failures.txt (TestC/Layout)")
 
-func TestC(t *testing.T) { runCTests(t, cTestBuild{diags: []bool{false, true}, sanitize: true}) }
+func TestC(t *testing.T) {
+	t.Parallel()
+	runCTests(t, cTestBuild{diags: []bool{false, true}, sanitize: true})
+}
 
 // TestCStress runs the C tests again on a core built with AK_STRESS
 // (vm_int.h): a coroutine's registers and frames moved at every frame
@@ -35,6 +39,7 @@ func TestC(t *testing.T) { runCTests(t, cTestBuild{diags: []bool{false, true}, s
 // a use after free AddressSanitizer reports. Release diagnostics only:
 // what it looks for doesn't depend on them.
 func TestCStress(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("no AddressSanitizer on Windows")
 	}
@@ -51,6 +56,7 @@ func TestCStress(t *testing.T) {
 // coroutine's moved stacks is one; on the C library's allocator
 // (AK_ALLOC_SYSTEM: Fil-C's is the heap that knows what's freed).
 func TestCFilC(t *testing.T) {
+	t.Parallel()
 	cc := os.Getenv("ASUKA_FILC")
 	if cc == "" {
 		t.Skip("ASUKA_FILC (Fil-C's clang) not set")
@@ -69,7 +75,9 @@ type cTestBuild struct {
 // runCTests builds the core and each core/test/*_test.c as b says and
 // runs each test once with each of b.diags: with the run-time
 // diagnostics off (false), as a release build's core, and on (true), as
-// a development build's (rfcs/0015).
+// a development build's (rfcs/0015). The objects come from the build
+// cache; the tests, each a process of its own, and their runs with each
+// of diags run at once.
 func runCTests(t *testing.T, b cTestBuild) {
 	var cc cbuild.Compiler
 	if b.cc != nil {
@@ -91,20 +99,24 @@ func runCTests(t *testing.T, b cTestBuild) {
 	if sanitize {
 		flags = append(flags, "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined")
 	}
+	flags = append(append([]string{}, cbuild.Flags...), flags...)
 	tmp := t.TempDir()
-	objs, err := cc.Compile(srcs, filepath.Join(tmp, "core"), flags)
+	core, err := cc.CompileCached(srcs, flags)
 	if err != nil {
 		t.Fatal(err)
 	}
+	objs := cbuild.Paths(core)
 	modules := compileModules(t, tmp)
 	tests, _ := filepath.Glob(filepath.Join(root, "test", "*_test.c"))
 	for _, src := range tests {
 		name := strings.TrimSuffix(filepath.Base(src), "_test.c")
 		t.Run(strings.ToUpper(name[:1])+name[1:], func(t *testing.T) {
-			obj, err := cc.Compile([]string{src}, filepath.Join(tmp, name), flags)
+			t.Parallel()
+			test, err := cc.CompileCached([]string{src}, flags)
 			if err != nil {
 				t.Fatal(err)
 			}
+			obj := cbuild.Paths(test)
 			exe := filepath.Join(tmp, name+"_test")
 			link := []string{"-lm"}
 			if sanitize {
@@ -115,7 +127,10 @@ func runCTests(t *testing.T, b cTestBuild) {
 			}
 			// The tests, the allocation counts among them, hold for
 			// both a release build's core and a development build's.
-			for _, diag := range diags {
+			outs := make([][]byte, len(diags))
+			errs := make([]error, len(diags))
+			var wg sync.WaitGroup
+			for i, diag := range diags {
 				cmd := exec.Command(exe)
 				cmd.Dir = filepath.Join(root, "test")
 				cmd.Env = append(os.Environ(), "ASUKA_ROOT="+filepath.Dir(root), "AK_TEST_MODULES="+modules)
@@ -128,12 +143,19 @@ func runCTests(t *testing.T, b cTestBuild) {
 				if *updateKnown && !diag && extra == nil {
 					cmd.Env = append(cmd.Env, "ASUKA_UPDATE_KNOWN=1")
 				}
-				out, err := cmd.CombinedOutput()
-				if err != nil || testing.Verbose() {
-					t.Logf("diagnostics %v:\n%s", diag, out)
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					outs[i], errs[i] = cmd.CombinedOutput()
+				}()
+			}
+			wg.Wait()
+			for i, diag := range diags {
+				if errs[i] != nil || testing.Verbose() {
+					t.Logf("diagnostics %v:\n%s", diag, outs[i])
 				}
-				if err != nil {
-					t.Fatalf("diagnostics %v: %v", diag, err)
+				if errs[i] != nil {
+					t.Errorf("diagnostics %v: %v", diag, errs[i])
 				}
 			}
 		})
@@ -233,6 +255,7 @@ var threadTests = []string{"alloc", "worker", "httpserver", "net", "tls", "passw
 // ThreadSanitizer (which ASan excludes) and runs them: the workers'
 // threads and the main thread share nothing but what they hand over.
 func TestCThreads(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("ThreadSanitizer: not with this toolchain on Windows")
 	}
@@ -245,19 +268,22 @@ func TestCThreads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	flags := append(cbuild.Includes(root), "-g", "-O1", "-fno-omit-frame-pointer", "-DAK_TEST=1", "-fsanitize=thread")
+	flags := append(append(append([]string{}, cbuild.Flags...), cbuild.Includes(root)...), "-g", "-O1", "-fno-omit-frame-pointer", "-DAK_TEST=1", "-fsanitize=thread")
 	tmp := t.TempDir()
-	objs, err := cc.Compile(srcs, filepath.Join(tmp, "core"), flags)
+	core, err := cc.CompileCached(srcs, flags)
 	if err != nil {
 		t.Fatal(err)
 	}
+	objs := cbuild.Paths(core)
 	modules := compileModules(t, tmp)
 	for _, name := range threadTests {
 		t.Run(strings.ToUpper(name[:1])+name[1:], func(t *testing.T) {
-			obj, err := cc.Compile([]string{filepath.Join(root, "test", name+"_test.c")}, filepath.Join(tmp, name), flags)
+			t.Parallel()
+			test, err := cc.CompileCached([]string{filepath.Join(root, "test", name+"_test.c")}, flags)
 			if err != nil {
 				t.Fatal(err)
 			}
+			obj := cbuild.Paths(test)
 			exe := filepath.Join(tmp, name+"_test")
 			if err := cc.Link(append(obj, objs...), exe, []string{"-lm", "-fsanitize=thread"}); err != nil {
 				t.Fatal(err)

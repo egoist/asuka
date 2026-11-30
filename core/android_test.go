@@ -19,6 +19,7 @@ import (
 // app (platform/android), installed on the running emulator, tapped
 // through its accessibility tree (uiautomator), read back.
 func TestAndroidCounter(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("an emulator (not -short)")
 	}

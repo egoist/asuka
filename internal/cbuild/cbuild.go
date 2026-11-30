@@ -406,11 +406,30 @@ func RunnerFor(core string, o RunnerOptions) (string, error) {
 	if f != nil {
 		link = append(link, f.Link...)
 	}
-	mine := append([]string{LinkSource(core)}, o.Extra...)
+	mine := []string{LinkSource(core)}
 	if f.glue() {
 		mine = append(mine, f.Glue)
 	}
 	more, err := cc.CompileCached(mine, lflags)
+	if err != nil {
+		return "", err
+	}
+	// The app's C, which carries every std function it imports (tens of
+	// thousands of lines): unoptimized under the sanitizers, which check
+	// it the same, and ten times faster to compile than at -O1 (28 s of
+	// a conformance program's 30). Release builds and Sanitize's absence
+	// keep the optimizer.
+	xflags := lflags
+	if o.Sanitize && !o.Wasm32 && o.FilC == "" {
+		xflags = append([]string{}, lflags...)
+		for i, fl := range xflags {
+			if fl == "-O1" {
+				xflags[i] = "-O0"
+			}
+		}
+	}
+	app, err := cc.CompileCached(o.Extra, xflags)
+	more = append(more, app...)
 	if err != nil {
 		return "", err
 	}

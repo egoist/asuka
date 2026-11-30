@@ -367,8 +367,10 @@ func cRunner(m *bytecode.Module, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	app := filepath.Join(dir, "app.c")
-	if err := os.WriteFile(app, src, 0o644); err != nil {
+	// At a path its content names, so its object is found again on a
+	// later run (lib.go's AppC writes its own so).
+	app, err := cbuild.CacheFile("app", "app.c", src)
+	if err != nil {
 		return "", err
 	}
 	var f *cbuild.Foreign

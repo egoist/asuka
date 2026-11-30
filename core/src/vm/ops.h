@@ -672,8 +672,14 @@ static inline uintptr_t ak_cg_x28(void) {
 }
 #define AK_CG_LIM ak_cg_x28()
 // A compare and a branch (asm goto: a flag output would be set into a
-// register, then tested).
+// register, then tested). Unoptimized (the sanitized tests' app.c), a
+// function of the app's can be past b.lo's reach (1 MB): there the
+// branch skips one to the label, whose reach is 128 MB.
+#ifdef __OPTIMIZE__
 #define AK_CG_CHECK(l) __asm__ goto("cmp sp, x28\n\tb.lo %l0" : : : "cc" : l)
+#else
+#define AK_CG_CHECK(l) __asm__ goto("cmp sp, x28\n\tb.hs 1f\n\tb %l0\n1:" : : : "cc" : l)
+#endif
 #define AK_CG_ENTER(lim) \
 	uintptr_t x28_; \
 	__asm__ volatile("mov %0, x28\n\tmov x28, %1" : "=&r"(x28_) : "r"((uintptr_t)(lim)) : "memory")
