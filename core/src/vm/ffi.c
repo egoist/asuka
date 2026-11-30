@@ -44,6 +44,24 @@ static ak_ffi_obj *obj_of(ak_val v) {
 	return o && o->h.tag == AK_TAG_OPAQUE && o->drop == obj_drop ? (ak_ffi_obj *)o : NULL;
 }
 
+#ifdef __FILC__
+#include <stdfil.h>
+
+static _Atomic(zexact_ptrtable *) ptrs;
+
+static zexact_ptrtable *ptr_table(void) {
+	zexact_ptrtable *t = atomic_load(&ptrs);
+	if (!t) {
+		zexact_ptrtable *made = zexact_ptrtable_new();  // garbage collected: a loser's goes
+		t = atomic_compare_exchange_strong(&ptrs, &t, made) ? made : t;
+	}
+	return t;
+}
+
+int64_t ak_ffi_ptr_int(void *p) { return p ? (int64_t)zexact_ptrtable_encode(ptr_table(), p) : 0; }
+void *ak_ffi_int_ptr(int64_t i) { return i ? zexact_ptrtable_decode(ptr_table(), (size_t)i) : NULL; }
+#endif
+
 void *ak_ffi_ptr(ak_val v, const char *fn) {
 	if (!v.p) return NULL;
 	ak_ffi_obj *o = obj_of(v);

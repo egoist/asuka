@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +30,12 @@ var (
 	runnerOnce sync.Once
 	runnerExe  string
 	runnerErr  error
+	stressOnce sync.Once
+	stressExe  string
+	stressErr  error
+	filcOnce   sync.Once
+	filcExe    string
+	filcErr    error
 )
 
 // runBoth runs m's tests on the VM, then compiled to C (lang/cgen), and
@@ -42,7 +49,14 @@ func runBoth(t *testing.T, m *bc.Module) (string, error) {
 // both runners.
 func runBothWith(t *testing.T, m *bc.Module, f *cbuild.Foreign) (string, error) {
 	t.Helper()
-	runner := testRunner(t)
+	return runBothOn(t, m, f, suiteRunners{})
+}
+
+// runBothOn is runBothWith on runners built as s says (TestRunStress,
+// TestRunFilC).
+func runBothOn(t *testing.T, m *bc.Module, f *cbuild.Foreign, s suiteRunners) (string, error) {
+	t.Helper()
+	runner := testRunner(t, s)
 	if f == nil && m.C != nil {
 		// The C of the std packages it imports (std/sqlite's SQLite).
 		var err error
@@ -52,12 +66,14 @@ func runBothWith(t *testing.T, m *bc.Module, f *cbuild.Foreign) (string, error) 
 	}
 	if f != nil {
 		var err error
-		if runner, err = RunnerFor(f, true, t.TempDir()); err != nil {
+		o := s.options(f)
+		o.Dir = t.TempDir()
+		if runner, err = RunnerWith(o); err != nil {
 			t.Fatal(err)
 		}
 	}
 	out, err := Run(runner, m, true, "")
-	cout, cerr := RunCWith(m, f, true, true, "")
+	cout, cerr := RunCOptions(m, s.options(f), true, "")
 	if _, ok := cerr.(*exec.ExitError); cerr != nil && !ok {
 		t.Fatalf("the C backend: %v\n%s", cerr, cout)
 	}
@@ -67,10 +83,23 @@ func runBothWith(t *testing.T, m *bc.Module, f *cbuild.Foreign) (string, error) 
 	return out, err
 }
 
-func testRunner(t *testing.T) string {
+// testRunner is the sanitized runner, built once; or the one s says
+// (each built once).
+func testRunner(t *testing.T, s ...suiteRunners) string {
 	t.Helper()
 	if _, err := cbuild.Find(); err != nil {
 		t.Skip(err)
+	}
+	if len(s) > 0 && (s[0].stress || s[0].filc != "") {
+		once, exe, err := &stressOnce, &stressExe, &stressErr
+		if s[0].filc != "" {
+			once, exe, err = &filcOnce, &filcExe, &filcErr
+		}
+		once.Do(func() { *exe, *err = RunnerWith(s[0].options(nil)) })
+		if *err != nil {
+			t.Fatal(*err)
+		}
+		return *exe
 	}
 	runnerOnce.Do(func() { runnerExe, runnerErr = Runner(true) })
 	if runnerErr != nil {
@@ -93,7 +122,46 @@ func wantOutput(src string) (string, bool) {
 	return strings.Join(lines, "\n"), true
 }
 
-func TestRun(t *testing.T) {
+func TestRun(t *testing.T) { runSuite(t, suiteRunners{}) }
+
+// TestRunStress runs the conformance suite again on runners built with
+// AK_STRESS (core/src/vm/vm_int.h): a coroutine's registers and frames
+// moved at every frame pushed, the old ones freed, so the VM's or
+// compiled C's pointer into them read after code that may push a frame
+// (a follow's initializer, a memo, an effect) fails under ASan in
+// whichever program reaches it, not only one that grows the stack.
+func TestRunStress(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no AddressSanitizer on Windows")
+	}
+	runSuite(t, suiteRunners{stress: true})
+}
+
+// TestRunFilC runs the conformance suite on runners built with Fil-C
+// (fil-c.org), whose clang ASUKA_FILC names (Linux on x86_64 or ARM64),
+// and AK_STRESS: every use after free, out-of-bounds access or pointer
+// made from an integer, the VM's or compiled C's, panics where it's
+// done, whether or not the memory was reused.
+func TestRunFilC(t *testing.T) {
+	cc := os.Getenv("ASUKA_FILC")
+	if cc == "" {
+		t.Skip("ASUKA_FILC (Fil-C's clang) not set")
+	}
+	runSuite(t, suiteRunners{filc: cc})
+}
+
+// suiteRunners say what runSuite's runners are built with.
+type suiteRunners struct {
+	stress bool   // AK_STRESS, with the sanitizers
+	filc   string // Fil-C's clang, with AK_STRESS, not the sanitizers
+}
+
+// options are the runner's build options, with f's C.
+func (s suiteRunners) options(f *cbuild.Foreign) cbuild.RunnerOptions {
+	return cbuild.RunnerOptions{Foreign: f, Sanitize: s.filc == "", Stress: s.stress, FilC: s.filc}
+}
+
+func runSuite(t *testing.T, s suiteRunners) {
 	files, _ := filepath.Glob("testdata/run/*.asuka")
 	if len(files) == 0 {
 		t.Fatal("no programs")
@@ -132,7 +200,7 @@ func TestRun(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			out, err := runBothWith(t, res.Module, f)
+			out, err := runBothOn(t, res.Module, f, s)
 			got := strings.TrimSpace(out)
 			if got != want {
 				t.Fatalf("got:\n%s\nwant:\n%s", got, want)

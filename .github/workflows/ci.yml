@@ -22,6 +22,28 @@ jobs:
         with: { go-version: stable }
       - uses: mlugg/setup-zig@v2
       - run: CC=clang go test -timeout 45m ./core ./internal/cbuild -v
+  # The core's C tests and the conformance suite (the VM and the compiled
+  # C) built with Fil-C (fil-c.org): every use after free, out-of-bounds
+  # access or pointer made from an integer panics where it's done,
+  # whether or not the memory was reused, which ASan sees only while its
+  # quarantine holds the block. With AK_STRESS (core/src/vm/vm_int.h):
+  # the VM's stacks moved at every call.
+  filc:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: stable }
+      - name: Fil-C 0.687
+        run: |
+          sudo apt-get update && sudo apt-get install -y patchelf
+          curl -fsSL -o "$RUNNER_TEMP/filc.tar.xz" https://github.com/pizlonator/fil-c/releases/download/v0.687/filc-0.687-linux-x86_64.tar.xz
+          echo "aab538401f78a47ab261ee79afed8c6b99e1d4848e263ae159a75b03c1288da1  $RUNNER_TEMP/filc.tar.xz" | sha256sum -c
+          tar -xJf "$RUNNER_TEMP/filc.tar.xz" -C "$RUNNER_TEMP"
+          (cd "$RUNNER_TEMP/filc-0.687-linux-x86_64" && ./setup.sh)
+          echo "ASUKA_FILC=$RUNNER_TEMP/filc-0.687-linux-x86_64/build/bin/clang" >> "$GITHUB_ENV"
+      - run: go test -timeout 60m ./core -run TestCFilC -v
+      - run: go test -timeout 90m ./lang/compile -run TestRunFilC
   swift:
     runs-on: macos-latest
     steps:

@@ -5,13 +5,41 @@
 // A connection is used by one thread at a time (the core's statement thread),
 // but may move between threads from call to call: SQLite is built
 // multi-thread (SQLITE_THREADSAFE=2), and nothing here is global but
-// what's read only.
+// what's read only (and under Fil-C its handle table, made once).
 
 #include <stdlib.h>
 #include <string.h>
 
 #include "asq.h"
 #include "sqlite3.h"
+
+// --- Handles ---
+
+// A connection crosses to the core as its pointer's integer (the open's
+// answer, asq_call's connp). Under Fil-C (the core's tests built with
+// it), whose pointers carry a capability an integer doesn't, through its
+// exact table: the same integer, and back the pointer it was.
+#ifdef __FILC__
+#include <stdatomic.h>
+#include <stdfil.h>
+
+static _Atomic(zexact_ptrtable *) handles;
+
+static zexact_ptrtable *handle_table(void) {
+  zexact_ptrtable *t = atomic_load(&handles);
+  if (!t) {
+    zexact_ptrtable *made = zexact_ptrtable_new();  // garbage collected: a loser's goes
+    t = atomic_compare_exchange_strong(&handles, &t, made) ? made : t;
+  }
+  return t;
+}
+
+static uint64_t handle_of(void *c) { return (uint64_t)zexact_ptrtable_encode(handle_table(), c); }
+static void *handle_ptr(uintptr_t h) { return h ? zexact_ptrtable_decode(handle_table(), h) : NULL; }
+#else
+static uint64_t handle_of(void *c) { return (uint64_t)(uintptr_t)c; }
+static void *handle_ptr(uintptr_t h) { return (void *)h; }
+#endif
 
 // --- Buffers ---
 
@@ -719,7 +747,7 @@ static int open_conn(call *k, rbuf *r) {
   sqlite3_preupdate_hook(c->db, preupdate, c);
   sqlite3_commit_hook(c->db, on_commit, c);
   sqlite3_rollback_hook(c->db, on_rollback, c);
-  w_u64(&k->w, (uint64_t)(uintptr_t)c);
+  w_u64(&k->w, handle_of(c));
   k->opened = c;
   return SQLITE_OK;
 }
@@ -746,7 +774,7 @@ static void close_conn(conn *c) {
 intptr_t asq_version(void) { return sqlite3_libversion_number(); }
 
 intptr_t asq_call(uintptr_t op, uintptr_t connp, uintptr_t arg, const uint8_t *in, uintptr_t inLen, uint8_t *out, uintptr_t outCap) {
-  conn *c = (conn *)connp;
+  conn *c = handle_ptr(connp);
   if (op == ASQ_INTERRUPT) {
     if (c) sqlite3_interrupt(c->db);
     return 0;

@@ -997,7 +997,13 @@ static ak_val seq_max(ak_val *args, uint32_t n) { return extreme(args, n, true);
 
 // Each element's key and where it was, 12 bytes (packed: an array of a
 // million is 12 MB, not 16): sorted, then the elements put in its order.
+// Not packed under Fil-C (core's TestCFilC), which keeps a pointer's
+// capability only where it's 8-byte aligned.
+#ifdef __FILC__
+typedef struct {
+#else
 typedef struct __attribute__((packed)) {
+#endif
 	ak_val k;
 	uint32_t i;
 } keyed;

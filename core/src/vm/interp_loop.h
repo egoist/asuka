@@ -266,8 +266,26 @@ next:
 	OP(F2I) R[a[0]].i = ak_op_f2i(R[a[1]].f); NEXT();
 	OP(NOT) R[a[0]].i = !R[a[1]].i; NEXT();
 
-	OP(EQ) R[a[0]].i = ak_val_eq(R[a[1]], R[a[2]], (ak_kind)a[3]); NEXT();
-	OP(NE) R[a[0]].i = !ak_val_eq(R[a[1]], R[a[2]], (ak_kind)a[3]); NEXT();
+	// A reference's == may be its type's own equals: code that may move
+	// the registers.
+	OP(EQ) {
+		if (AK_UNLIKELY(a[3] == AK_K_REF)) {
+			SAVE();
+			bool eq = ak_val_eq(R[a[1]], R[a[2]], AK_K_REF);
+			RELOAD();
+			R[a[0]].i = eq;
+		} else R[a[0]].i = ak_val_eq(R[a[1]], R[a[2]], (ak_kind)a[3]);
+		NEXT();
+	}
+	OP(NE) {
+		if (AK_UNLIKELY(a[3] == AK_K_REF)) {
+			SAVE();
+			bool eq = ak_val_eq(R[a[1]], R[a[2]], AK_K_REF);
+			RELOAD();
+			R[a[0]].i = !eq;
+		} else R[a[0]].i = !ak_val_eq(R[a[1]], R[a[2]], (ak_kind)a[3]);
+		NEXT();
+	}
 	OP(ISNONE) R[a[0]].i = R[a[1]].p == NULL; NEXT();
 
 	OP(CONCAT) ak_op_concat(R, a[0], a[1], a[2]); NEXT();
@@ -311,7 +329,7 @@ next:
 			if (F->resume) return AK_RUN_PUSHED;
 			SWITCHPOINT();
 		} else {
-			ak_val v = c->invoke(c, R + a[2], a[3]);
+			ak_val v = call_copied(co, NULL, c, (uint32_t)(R + a[2] - co->regs), a[3]);
 			RELOAD();
 			CHECK_ERR();
 			store(F, R, a[0], v);
@@ -320,7 +338,7 @@ next:
 	}
 	OP(CALLB) {
 		SAVE();
-		ak_val v = M->builtins[a[1]](R + a[2], a[3]);
+		ak_val v = AK_LIKELY(M->bleaf[a[1]]) ? call_leaf(co, M->builtins[a[1]], R + a[2], a[3]) : call_copied(co, M->builtins[a[1]], NULL, (uint32_t)(R + a[2] - co->regs), a[3]);
 		RELOAD();
 		CHECK_ERR();
 		store(F, R, a[0], v);
@@ -441,12 +459,41 @@ next:
 		if (!ak_op_setidx(R, a[0], R[a[1]].i, R[a[2]])) goto thrown;
 		NEXT();
 	OP(LEN) R[a[0]].i = ak_op_len(R[a[1]].p); NEXT();
-	OP(NEWM) setref(R, a[0], ak_op_newm((ak_kind)a[1], (ak_kind)a[2], R + a[3], a[4])); NEXT();
-	OP(MGET) setref(R, a[0], ak_op_mget(R[a[1]].p, R[a[2]])); NEXT();
-	OP(MSET) ak_op_mset(R, a[0], R[a[1]], R[a[2]]); NEXT();
-	OP(MGETJ)
-		if (!ak_op_mgetj(R, a[0], R[a[1]].p, R[a[2]])) JUMP(joff(a + 3));
+	// A map's keys are hashed and compared: by their type's own hash and
+	// equals, code that may move the registers.
+	OP(NEWM) {
+		SAVE();
+		ak_map *m = newm(co, (ak_kind)a[1], (ak_kind)a[2], (uint32_t)(R + a[3] - co->regs), a[4]);
+		RELOAD();
+		setref(R, a[0], m);
 		NEXT();
+	}
+	OP(MGET) {
+		SAVE();
+		void *v = ak_op_mget(R[a[1]].p, R[a[2]]);
+		RELOAD();
+		setref(R, a[0], v);
+		NEXT();
+	}
+	OP(MSET) {
+		ak_map *m = R[a[0]].p;
+		SAVE();
+		ak_mset(&m, R[a[1]], R[a[2]]);
+		RELOAD();
+		R[a[0]].p = m;
+		NEXT();
+	}
+	OP(MGETJ) {
+		const ak_map *m = R[a[1]].p;
+		ak_val v;
+		SAVE();
+		bool found = ak_map_get(m, R[a[2]], &v);
+		RELOAD();
+		if (!found) JUMP(joff(a + 3));
+		else if ((ak_kind)(m->h.aux >> 4) == AK_K_REF) setref(R, a[0], ak_retain(v.p));
+		else R[a[0]] = v;
+		NEXT();
+	}
 
 	OP(CELL) {
 		ak_val v = R[a[1]];
@@ -499,9 +546,14 @@ next:
 		CHECK_ERR();
 		NEXT();
 	}
-	OP(CTAKE)
-		store(F, R, a[0], ak_vm_cell_take(R[a[1]].p));
+	OP(CTAKE) {
+		// A follow is brought up to date first: its initializer's code.
+		SAVE();
+		ak_val v = ak_vm_cell_take(R[a[1]].p);
+		RELOAD();
+		store(F, R, a[0], v);
 		NEXT();
+	}
 	OP(CPUT) {
 		ak_val v = R[a[1]];
 		if (F->kinds[a[1]] == AK_K_REF) R[a[1]].p = NULL;  // moved

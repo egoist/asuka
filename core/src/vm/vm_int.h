@@ -140,6 +140,7 @@ struct ak_module {
 	ak_func *funcs;
 	uint32_t nfuncs;
 	ak_builtin_fn *builtins;
+	uint8_t *bleaf;  // each builtin's AK_LIB_LEAF: called with the registers themselves
 	uint32_t nbuiltins;
 	ak_val *globals;
 	uint8_t *gkinds;
@@ -207,6 +208,19 @@ void ak_vm_module_json_types(ak_module *m, ak_json_types *out);
 
 // How deep a coroutine's frames go: past it, a call is a stack overflow.
 #define AK_VM_MAX_FRAMES 10000
+
+// AK_STRESS (-DAK_STRESS=1: the stress builds' tests, go test ./core -run
+// TestCStress, lang/compile's TestRunStress) moves a coroutine's
+// registers and frames to new blocks at every frame pushed, the old ones
+// freed, as Lua's HARDSTACKTESTS does: a pointer into them kept across
+// anything that may run code (a call, a follow's or a memo's update, an
+// effect) is read after it's freed on the first test that passes there,
+// and AddressSanitizer names it, rather than only when the stacks
+// happened to grow, deep in an app. The fast pushes (push_fast,
+// ak_op_apush) take ak_vm_push's path. 0 in every other build: no cost.
+#ifndef AK_STRESS
+#define AK_STRESS 0
+#endif
 
 // A call frame on a coroutine.
 typedef struct {

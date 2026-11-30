@@ -29,9 +29,32 @@ void ak_vm_thread_end(void) {
 
 #define MAX_FRAMES AK_VM_MAX_FRAMES
 
+#if AK_STRESS
+// stress_move moves a stack's n bytes at p to a new block and frees p
+// (AK_STRESS): what was read through a pointer into it is a use after
+// free. Not counted: the tests' allocation counts hold as they are.
+static void *stress_move(void *p, size_t n) {
+	uint64_t count = ak_alloc_count, bytes = ak_alloc_bytes;
+	void *q = ak_alloc(n);
+	memcpy(q, p, n);
+	ak_free(p);
+	ak_alloc_count = count, ak_alloc_bytes = bytes;
+	return q;
+}
+#else
+#define stress_move(p, n) (p)
+#endif
+
 // ---- Frames ----
 
+#if AK_STRESS
+static AK_TLS ak_builtin_fn in_leaf;
+#endif
+
 bool ak_vm_push(ak_co *co, const ak_func *f, ak_closure *clos, ak_val *args, uint32_t nargs, uint16_t dst, bool boundary, uint32_t callpc) {
+#if AK_STRESS
+	if (in_leaf) ak_panic("vm: a builtin flagged AK_LIB_LEAF (rt/lib.h) ran code: %s", f->name->data);
+#endif
 	if (co->nframes >= MAX_FRAMES) {
 		ak_throw_msg("stack overflow in %s", f->name->data);
 		return false;
@@ -48,6 +71,10 @@ bool ak_vm_push(ak_co *co, const ak_func *f, ak_closure *clos, ak_val *args, uin
 		ptrdiff_t off = (args && co->regs && args >= co->regs && args < co->regs + co->cap) ? args - co->regs : -1;
 		co->regs = ak_realloc(co->regs, sizeof(ak_val) * c);
 		co->cap = c;
+		if (off >= 0) args = co->regs + off;
+	} else if (AK_STRESS) {
+		ptrdiff_t off = (args && args >= co->regs && args < co->regs + co->cap) ? args - co->regs : -1;
+		co->regs = stress_move(co->regs, sizeof(ak_val) * co->cap);
 		if (off >= 0) args = co->regs + off;
 	}
 	ak_val *R = co->regs + base;
@@ -81,6 +108,8 @@ bool ak_vm_push(ak_co *co, const ak_func *f, ak_closure *clos, ak_val *args, uin
 	if (co->nframes == co->fcap) {
 		co->fcap = co->fcap ? co->fcap * 2 : co->task ? 8 : 64;
 		co->frames = ak_realloc(co->frames, sizeof(ak_frame) * co->fcap);
+	} else if (AK_STRESS) {
+		co->frames = stress_move(co->frames, sizeof(ak_frame) * co->fcap);
 	}
 	if (clos) ak_retain(clos);
 	co->frames[co->nframes++] = (ak_frame){.fn = f, .clos = clos, .pc = 0, .callpc = callpc, .base = base, .udepth = co->nuntracks, .dst = dst, .boundary = boundary, .inout = inout, .at = at, .argp = argp};
@@ -238,6 +267,57 @@ static inline int32_t joff(const uint16_t *c) { return (int32_t)off32(c); }
 
 #define store(f, R, a, v) ak_op_store((f)->kinds, R, a, v)
 
+// ---- Calls from the loop into C that may run VM code ----
+//
+// A builtin, a C closure or a map's keys (their type's own hash and
+// equals) may run Asuka code, whose frames may move the registers
+// (ak_vm_push grows them; AK_STRESS moves them at every push). What
+// such a call reads after the code ran, and a mut builtin's receiver it
+// writes, is in a copy of the argument block on the C stack, not in the
+// registers; what it left there goes back to the registers, wherever
+// they are then.
+
+// call_copied calls builtin b (c NULL) or closure c's invoke with the n
+// arguments at the coroutine's register at, in a copy.
+static AK_NOINLINE ak_val call_copied(ak_co *co, ak_builtin_fn b, ak_closure *c, uint32_t at, uint32_t n) {
+	ak_val buf[16];
+	ak_val *A = AK_LIKELY(n <= 16) ? buf : ak_alloc(sizeof(ak_val) * n);
+	for (uint32_t i = 0; i < n; i++) A[i] = co->regs[at + i];
+	ak_val v = c ? c->invoke(c, A, n) : b(A, n);
+	for (uint32_t i = 0; i < n; i++) co->regs[at + i] = A[i];
+	if (AK_UNLIKELY(A != buf)) ak_free(A);
+	return v;
+}
+
+// call_leaf calls builtin b, an AK_LIB_LEAF one, with its arguments in
+// the registers themselves. An AK_STRESS build checks it runs no code:
+// ak_vm_push panics while it runs.
+#if AK_STRESS
+static ak_val call_leaf(ak_co *co, ak_builtin_fn b, ak_val *args, uint32_t n) {
+	AK_UNUSED(co);
+	ak_builtin_fn outer = in_leaf;
+	in_leaf = b;
+	ak_val v = b(args, n);
+	in_leaf = outer;
+	return v;
+}
+#else
+#define call_leaf(co, b, args, n) ((b)((args), (n)))
+#endif
+
+// newm is NEWM: the map of the n keys and values at the coroutine's
+// register at, each read from where the registers are as it's set.
+static AK_NOINLINE ak_map *newm(ak_co *co, ak_kind kk, ak_kind vk, uint32_t at, uint16_t n) {
+	ak_map *m = ak_map_new(kk, kk == AK_K_REF, vk, NULL);
+	for (uint16_t i = 0; i < n; i++) {
+		ak_val k = co->regs[at + 2 * i], v = co->regs[at + 2 * i + 1];
+		ak_retain_val(k, kk);
+		ak_retain_val(v, vk);
+		ak_map_set(&m, k, v);
+	}
+	return m;
+}
+
 // push_fast pushes the frame of a call to a bytecode function (not
 // compiled to C), f called with nargs arguments from args, its result to
 // go in dst, in the common case: room for the frame and its registers
@@ -254,7 +334,7 @@ static inline int32_t joff(const uint16_t *c) { return (int32_t)off32(c); }
 // released or followed.
 static AK_ALWAYS_INLINE ak_frame *push_fast(ak_co *co, const ak_func *f, ak_closure *clos, const ak_val *args, uint32_t nargs, uint16_t dst, bool boundary, uint32_t callpc) {
 	uint32_t base = co->top, nf = co->nframes;
-	if (AK_UNLIKELY(nf >= MAX_FRAMES || nf == co->fcap || nargs != f->nparams || (f->flags & AK_F_MUT) || base + f->nregs >= co->cap)) return NULL;
+	if (AK_UNLIKELY(AK_STRESS || nf >= MAX_FRAMES || nf == co->fcap || nargs != f->nparams || (f->flags & AK_F_MUT) || base + f->nregs >= co->cap)) return NULL;
 	ak_val *R = co->regs + base;
 	const uint16_t *refs = f->refs;
 	for (uint32_t j = 0, n = f->nrefs; j < n; j++) R[refs[j]].p = NULL;

@@ -1,0 +1,62 @@
+// Code that runs inside an instruction (a type's own hash and equals, a
+// follow's initializer, a builtin's closure) may move the VM's
+// registers: the instruction reads its operands and writes its result
+// where they are after it. Each hook here calls deep enough to grow the
+// stack; TestRunStress moves it at every call.
+fn deep(n: int) -> int = if n == 0 { 0 } else { 1 + deep(n - 1) }
+
+struct Key {
+  id: int
+
+  fn equals(other: Key) -> bool = id + deep(3000) == other.id + deep(3000)
+  fn hash() -> int = id + deep(3000) - deep(3000)
+}
+
+state seed = 1
+
+fn made(s: int) -> [int] {
+  let d = deep(3000)
+  return [s + d - d]
+}
+
+store Log {
+  pub state items: [int] = made(seed)
+
+  pub fn add(x: int) { items.push(x) }
+}
+
+test "a map's keys hashed by their own hash" {
+  let a = Key(id: 1)
+  var m = [a: "one", Key(id: 2): "two", Key(id: 3): "three"]
+  print(m.count(), m[Key(id: 2)] ?? "none", m[Key(id: 9)] ?? "none")
+  m[Key(id: 4)] = "four"
+  m[a] = "uno"
+  print(m.count(), m[Key(id: 4)] ?? "none", m[Key(id: 1)] ?? "none")
+  print(a == Key(id: 1), a != Key(id: 2))
+}
+
+test "a follow brought up to date as it's changed in place" {
+  let log = Log()
+  log.add(2)
+  print(log.items)
+  seed = 5
+  log.add(6)
+  print(log.items)
+}
+
+test "a builtin's closure" {
+  var xs = [1, 2, 3, 4, 5, 6]
+  xs.removeWhere(x => x % 2 == deep(3000) - deep(3000))
+  print(xs, xs.flatMap(x => [x, x + deep(3000) - deep(3000)]))
+}
+
+// Output:
+// 3 two none
+// 4 four uno
+// true true
+// ok a map's keys hashed by their own hash
+// [1, 2]
+// [5, 6]
+// ok a follow brought up to date as it's changed in place
+// [1, 3, 5] [1, 1, 3, 3, 5, 5]
+// ok a builtin's closure

@@ -27,18 +27,68 @@ import (
 
 var updateKnown = flag.Bool("update-known", false, "rewrite core/test/testdata/css/known_failures.txt (TestC/Layout)")
 
-func TestC(t *testing.T) {
-	cc, err := cbuild.Find()
-	if err != nil {
-		t.Skip(err)
+func TestC(t *testing.T) { runCTests(t, cTestBuild{diags: []bool{false, true}, sanitize: true}) }
+
+// TestCStress runs the C tests again on a core built with AK_STRESS
+// (vm_int.h): a coroutine's registers and frames moved at every frame
+// pushed, so a pointer into them kept across code that may push one is
+// a use after free AddressSanitizer reports. Release diagnostics only:
+// what it looks for doesn't depend on them.
+func TestCStress(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no AddressSanitizer on Windows")
 	}
+	runCTests(t, cTestBuild{extra: []string{"-DAK_STRESS=1"}, diags: []bool{false}, sanitize: true})
+}
+
+// TestCFilC runs the C tests on a core built with Fil-C (fil-c.org: a
+// clang whose every pointer carries a capability, its libc and heap its
+// own, garbage collected), which ASUKA_FILC names (its build/bin/clang;
+// Linux on x86_64 or ARM64): any use after free, out-of-bounds access or
+// pointer made from an integer panics where it's done, freed memory
+// reused or not, which AddressSanitizer catches only while its
+// quarantine holds the block. With AK_STRESS, so a pointer kept into a
+// coroutine's moved stacks is one; on the C library's allocator
+// (AK_ALLOC_SYSTEM: Fil-C's is the heap that knows what's freed).
+func TestCFilC(t *testing.T) {
+	cc := os.Getenv("ASUKA_FILC")
+	if cc == "" {
+		t.Skip("ASUKA_FILC (Fil-C's clang) not set")
+	}
+	runCTests(t, cTestBuild{cc: &cbuild.Compiler{Path: cc}, extra: []string{"-DAK_STRESS=1", "-DAK_ALLOC_SYSTEM=1"}, diags: []bool{false}})
+}
+
+// cTestBuild says how runCTests builds the C tests.
+type cTestBuild struct {
+	cc       *cbuild.Compiler // nil: cbuild.Find's
+	extra    []string         // more flags
+	diags    []bool           // each test run with the run-time diagnostics off (false), on (true), or both
+	sanitize bool             // ASan and UBSan (not on Windows)
+}
+
+// runCTests builds the core and each core/test/*_test.c as b says and
+// runs each test once with each of b.diags: with the run-time
+// diagnostics off (false), as a release build's core, and on (true), as
+// a development build's (rfcs/0015).
+func runCTests(t *testing.T, b cTestBuild) {
+	var cc cbuild.Compiler
+	if b.cc != nil {
+		cc = *b.cc
+	} else {
+		var err error
+		if cc, err = cbuild.Find(); err != nil {
+			t.Skip(err)
+		}
+	}
+	extra, diags := b.extra, b.diags
+	sanitize := b.sanitize && runtime.GOOS != "windows"
 	root, _ := filepath.Abs(".")
 	srcs, err := cbuild.Sources(root, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	flags := append(cbuild.Includes(root), "-g", "-O1", "-fno-omit-frame-pointer", "-DAK_TEST=1")
-	if runtime.GOOS != "windows" {
+	flags := append(append(cbuild.Includes(root), "-g", "-O1", "-fno-omit-frame-pointer", "-DAK_TEST=1"), extra...)
+	if sanitize {
 		flags = append(flags, "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined")
 	}
 	tmp := t.TempDir()
@@ -57,16 +107,15 @@ func TestC(t *testing.T) {
 			}
 			exe := filepath.Join(tmp, name+"_test")
 			link := []string{"-lm"}
-			if runtime.GOOS != "windows" {
+			if sanitize {
 				link = append(link, "-fsanitize=address,undefined")
 			}
 			if err := cc.Link(append(obj, objs...), exe, link); err != nil {
 				t.Fatal(err)
 			}
-			// Twice: as a release build's core, and with the run-time
-			// diagnostics on, as a development build's (rfcs/0015): the
-			// tests, the allocation counts among them, hold for both.
-			for _, diag := range []bool{false, true} {
+			// The tests, the allocation counts among them, hold for
+			// both a release build's core and a development build's.
+			for _, diag := range diags {
 				cmd := exec.Command(exe)
 				cmd.Dir = filepath.Join(root, "test")
 				cmd.Env = append(os.Environ(), "ASUKA_ROOT="+filepath.Dir(root), "AK_TEST_MODULES="+modules)
@@ -76,7 +125,7 @@ func TestC(t *testing.T) {
 				if testing.Verbose() {
 					cmd.Env = append(cmd.Env, "T_VERBOSE=1")
 				}
-				if *updateKnown && !diag {
+				if *updateKnown && !diag && extra == nil {
 					cmd.Env = append(cmd.Env, "ASUKA_UPDATE_KNOWN=1")
 				}
 				out, err := cmd.CombinedOutput()

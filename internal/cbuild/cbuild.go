@@ -279,6 +279,16 @@ type RunnerOptions struct {
 	Extra    []string // more of the core's C: an app compiled to C
 	Foreign  *Foreign // the C an app's externs call
 	Sanitize bool     // ASan and UBSan (tests)
+	// Stress builds the core with AK_STRESS (core/src/vm/vm_int.h), with
+	// Sanitize: a coroutine's stacks moved at every frame pushed, so a
+	// pointer into them read after code that may push one is a use after
+	// free ASan reports (lang/compile's TestRunStress).
+	Stress bool
+	// FilC builds it with Fil-C's clang (fil-c.org), this path, with
+	// AK_STRESS, instead of Find's compiler and the sanitizers: every
+	// use after free or out-of-bounds access a panic where it's done
+	// (lang/compile's TestRunFilC, core's TestCFilC).
+	FilC string
 	// Dir is the caller's directory (it removes it) the runner is linked
 	// into when it has Extra or Foreign sources, which differ from run to
 	// run.
@@ -318,6 +328,9 @@ func RunnerFor(core string, o RunnerOptions) (string, error) {
 	defer ccache.Flush()
 	f := o.Foreign
 	cc, err := Find()
+	if o.FilC != "" {
+		cc, err = Compiler{Path: o.FilC}, nil
+	}
 	if err != nil {
 		return "", err
 	}
@@ -327,7 +340,14 @@ func RunnerFor(core string, o RunnerOptions) (string, error) {
 	}
 	runner, _ := filepath.Glob(filepath.Join(core, "runner", "*.c"))
 	srcs = append(srcs, runner...)
-	flags, opt, link := testFlags(core, o.Sanitize && !o.Wasm32)
+	flags, opt, link := testFlags(core, o.Sanitize && !o.Wasm32 && o.FilC == "")
+	if o.FilC != "" {
+		// Fil-C's heap is the one that knows what's freed: the C
+		// library's allocator, not mimalloc.
+		flags = append(flags, "-DAK_TEST=1", "-DAK_STRESS=1", "-DAK_ALLOC_SYSTEM=1")
+	} else if o.Stress && o.Sanitize && !o.Wasm32 {
+		flags = append(flags, "-DAK_STRESS=1")
+	}
 	name := "asuka-run"
 	var target []string // the target's flags (Wasm32's)
 	if o.Wasm32 {

@@ -38,6 +38,19 @@ typedef struct ak_ffi_obj {
 // ak_ffi_obj_new holds ptr. A NULL ptr is none when opt; else it throws
 // that fn returned NULL.
 ak_val ak_ffi_obj_new(void *ptr, void (*release)(void *), const char *type, bool opt, const char *fn);
+// ak_ffi_ptr_int and ak_ffi_int_ptr are a C pointer as Asuka's Pointer
+// (an int) and back: the address. Under Fil-C (core's TestCFilC,
+// lang/compile's TestRunFilC), whose pointers carry a capability an
+// integer doesn't, through its exact table: the same address, and back
+// the pointer it was.
+#ifdef __FILC__
+int64_t ak_ffi_ptr_int(void *p);
+void *ak_ffi_int_ptr(int64_t i);
+#else
+static inline int64_t ak_ffi_ptr_int(void *p) { return (int64_t)(intptr_t)p; }
+static inline void *ak_ffi_int_ptr(int64_t i) { return (void *)(intptr_t)i; }
+#endif
+
 // ak_ffi_ptr is the pointer an extern type's value holds (NULL for
 // none); it throws when the value was released.
 void *ak_ffi_ptr(ak_val v, const char *fn);

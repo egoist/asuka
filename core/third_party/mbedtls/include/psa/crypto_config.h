@@ -70,9 +70,14 @@
 #define MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG
 #define MBEDTLS_PSA_KEY_STORE_DYNAMIC
 
+// AES-NI, the ARMv8 Crypto Extension and bignums' inline assembly, but
+// under Fil-C (core's TestCFilC), which has no x86 intrinsics and can't
+// check assembly given pointers: the portable C there.
+#ifndef __FILC__
 #define MBEDTLS_AESNI_C
+#define MBEDTLS_HAVE_ASM
+#endif
 #define MBEDTLS_AESCE_C
 #define MBEDTLS_ECP_NIST_OPTIM
-#define MBEDTLS_HAVE_ASM
 
 #endif

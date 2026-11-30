@@ -60,6 +60,14 @@ Work milestone by milestone, in order.
 - **Hot paths** (signal propagation, flush, layout, op encoding and
   decoding, the VM's dispatch): no per-op or per-write allocation in
   the steady state; tests count allocations (`ak_alloc_count`).
+- **Registers move.** Anything that may run Asuka code (a call, a
+  builtin's closure, a type's own equals, hash or description, a
+  follow's or memo's update) may move a coroutine's registers and
+  frames: never hold a pointer into them across it. Keep an index and
+  re-derive it from `co->regs`, or copy what you'll read after; a
+  builtin that runs no code is flagged `AK_LIB_LEAF` (rt/lib.h). The
+  stress builds (`TestCStress`, `TestRunStress`, `AK_STRESS`) move them
+  at every call, so ASan names what doesn't.
 - **Owners dispose explicitly.** Every effect and task has an owner;
   disposing it stops the effect, cancels the task and runs cleanups.
   Test it whenever you add a construct that makes owners.
@@ -77,6 +85,8 @@ Work milestone by milestone, in order.
 
 ```sh
 go test ./core                      # the C core's tests (ASan/UBSan) and the VM's; -run 'TestC/Layout': one C test file
+go test ./core -run TestCStress; go test ./lang/compile -run TestRunStress  # the C tests, and the conformance suite (VM and compiled C), on a core built with AK_STRESS: the VM's stacks moved at every call, a pointer kept into them a use after free ASan names
+ASUKA_FILC=<fil-c>/build/bin/clang go test ./core -run TestCFilC; ... ./lang/compile -run TestRunFilC  # the same built with Fil-C (Linux x86_64/ARM64, fil-c.org; CI's filc job): every memory-safety error a panic where it's done
 go test ./lang/...                  # the compiler: parser, checker, codegen, and Asuka programs run on the VM
 go run ./cmd/asuka test [dir]       # an Asuka package's test blocks, on the fake host
 go run ./cmd/asuka fmt -w [paths]   # format .asuka files

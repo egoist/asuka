@@ -121,11 +121,17 @@ func Foreign(m *bytecode.Module, units []cbuild.CUnit, link []string) (*cbuild.F
 // RunnerFor builds asuka-run with the C m's externs call (f, from
 // Foreign) in it, linked in dir (the caller's, which it removes).
 func RunnerFor(f *cbuild.Foreign, sanitize bool, dir string) (string, error) {
+	return RunnerWith(cbuild.RunnerOptions{Foreign: f, Sanitize: sanitize, Dir: dir})
+}
+
+// RunnerWith builds asuka-run as o says (its Foreign, Sanitize, Stress,
+// Dir): with no Foreign, the runner itself, cached.
+func RunnerWith(o cbuild.RunnerOptions) (string, error) {
 	core, err := FindCore()
 	if err != nil {
 		return "", err
 	}
-	return cbuild.RunnerFor(core, cbuild.RunnerOptions{Foreign: f, Sanitize: sanitize, Dir: dir})
+	return cbuild.RunnerFor(core, o)
 }
 
 // RunC runs a module compiled to C (lang/cgen), as a release build runs
@@ -138,6 +144,12 @@ func RunC(m *bytecode.Module, sanitize, test bool, pattern string) (string, erro
 // RunCWith is RunC with the C m's externs call (f, from Foreign) built
 // in; flags go to the runner first, as Run's.
 func RunCWith(m *bytecode.Module, f *cbuild.Foreign, sanitize, test bool, pattern string, flags ...string) (string, error) {
+	return RunCOptions(m, cbuild.RunnerOptions{Foreign: f, Sanitize: sanitize}, test, pattern, flags...)
+}
+
+// RunCOptions is RunC with its runner built as o says (its Foreign,
+// Sanitize, Stress; the rest RunC's own).
+func RunCOptions(m *bytecode.Module, o cbuild.RunnerOptions, test bool, pattern string, flags ...string) (string, error) {
 	core, err := FindCore()
 	if err != nil {
 		return "", err
@@ -155,7 +167,8 @@ func RunCWith(m *bytecode.Module, f *cbuild.Foreign, sanitize, test bool, patter
 	if err := os.WriteFile(app, src, 0o644); err != nil {
 		return "", err
 	}
-	exe, err := cbuild.RunnerFor(core, cbuild.RunnerOptions{Extra: []string{app}, Foreign: f, Sanitize: sanitize, Dir: dir, Builtins: m.Builtins})
+	o.Extra, o.Dir, o.Builtins = []string{app}, dir, m.Builtins
+	exe, err := cbuild.RunnerFor(core, o)
 	if err != nil {
 		return "", errors.New("the C the module compiles to doesn't build: " + err.Error())
 	}

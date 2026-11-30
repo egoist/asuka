@@ -10,14 +10,14 @@ extern const ak_lib_entry ak_worker_lib[];
 extern const ak_lib_entry ak_live_lib;
 
 void ak_vm_builtins_init(void) {
-	for (const ak_lib_entry *e = ak_lib; e->name; e++) ak_builtin_register(e->name, e->fn);
-	for (const ak_lib_entry *e = ak_stream_lib; e->name; e++) ak_builtin_register(e->name, e->fn);
-	for (const ak_lib_entry *e = ak_int_lib; e->name; e++) ak_builtin_register(e->name, e->fn);
+	for (const ak_lib_entry *e = ak_lib; e->name; e++) ak_builtin_register_flags(e->name, e->fn, e->flags);
+	for (const ak_lib_entry *e = ak_stream_lib; e->name; e++) ak_builtin_register_flags(e->name, e->fn, e->flags);
+	for (const ak_lib_entry *e = ak_int_lib; e->name; e++) ak_builtin_register_flags(e->name, e->fn, e->flags);
 	for (const ak_lib_entry *const *t = ak_std_libs; *t; t++)
-		for (const ak_lib_entry *e = *t; e->name; e++) ak_builtin_register(e->name, e->fn);
-	ak_builtin_register(ak_lib_spawn.name, ak_lib_spawn.fn);
-	for (const ak_lib_entry *e = ak_worker_lib; e->name; e++) ak_builtin_register(e->name, e->fn);
-	ak_builtin_register(ak_live_lib.name, ak_live_lib.fn);
+		for (const ak_lib_entry *e = *t; e->name; e++) ak_builtin_register_flags(e->name, e->fn, e->flags);
+	ak_builtin_register_flags(ak_lib_spawn.name, ak_lib_spawn.fn, ak_lib_spawn.flags);
+	for (const ak_lib_entry *e = ak_worker_lib; e->name; e++) ak_builtin_register_flags(e->name, e->fn, e->flags);
+	ak_builtin_register_flags(ak_live_lib.name, ak_live_lib.fn, ak_live_lib.flags);
 	extern void ak_vm_freeze_init(void);
 	ak_vm_freeze_init();
 	// The glue lang/cffi generates for the app's extern declarations (RFC

@@ -1,5 +1,6 @@
 #include "vm/vm_int.h"
 #include "vm/debug.h"
+#include "rt/lib.h"
 
 #include <stdatomic.h>
 
@@ -14,6 +15,7 @@ typedef struct {
 	const char *name;  // NULL: empty
 	ak_builtin_fn fn;
 	uint32_t hash;
+	uint32_t flags;
 } builtin_entry;
 static builtin_entry *builtins;
 static uint32_t builtins_cap, builtins_len;
@@ -34,7 +36,9 @@ static builtin_entry *builtin_slot(const char *name, uint32_t h) {
 	}
 }
 
-void ak_builtin_register(const char *name, ak_builtin_fn fn) {
+void ak_builtin_register(const char *name, ak_builtin_fn fn) { ak_builtin_register_flags(name, fn, 0); }
+
+void ak_builtin_register_flags(const char *name, ak_builtin_fn fn, uint32_t flags) {
 	if ((builtins_len + 1) * 2 > builtins_cap) {
 		builtin_entry *old = builtins;
 		uint32_t n = builtins_cap;
@@ -47,7 +51,7 @@ void ak_builtin_register(const char *name, ak_builtin_fn fn) {
 	uint32_t h = name_hash(name);
 	builtin_entry *e = builtin_slot(name, h);
 	if (!e->name) builtins_len++;
-	*e = (builtin_entry){name, fn, h};  // a name registered again: the new fn
+	*e = (builtin_entry){name, fn, h, flags};  // a name registered again: the new fn
 }
 
 // rt.freeze(value, kind): the value, made a constant (rt.h's ak_freeze)
@@ -70,6 +74,12 @@ ak_builtin_fn ak_builtin_find(const char *name) {
 	if (!builtins_cap) return NULL;
 	builtin_entry *e = builtin_slot(name, name_hash(name));
 	return e->name ? e->fn : NULL;
+}
+
+uint32_t ak_builtin_flags_of(const char *name) {
+	if (!builtins_cap) return 0;
+	builtin_entry *e = builtin_slot(name, name_hash(name));
+	return e->name ? e->flags : 0;
 }
 
 // ---- Loading ----
@@ -326,6 +336,7 @@ static void read_builtins(ak_module *m, loader *l, uint32_t from, uint32_t n) {
 	for (uint32_t i = from; i < from + n && !l->failed; i++) {
 		ak_str *name = rstr(l);
 		m->builtins[i] = ak_builtin_find(name->data);
+		m->bleaf[i] = (ak_builtin_flags_of(name->data) & AK_LIB_LEAF) != 0;
 		if (!m->builtins[i] && !l->failed) {
 			snprintf(l->err, l->errcap, "bytecode: no builtin %s", name->data);
 			l->failed = true;
@@ -392,6 +403,7 @@ ak_module *ak_module_load(const uint8_t *p, size_t n, char *err, size_t errcap) 
 
 	m->nbuiltins = count(l, 4);
 	m->builtins = ak_alloc(sizeof(ak_builtin_fn) * (m->nbuiltins ? m->nbuiltins : 1));
+	m->bleaf = ak_alloc(m->nbuiltins ? m->nbuiltins : 1);
 	read_builtins(m, l, 0, m->nbuiltins);
 	uint32_t ng;
 	m->gkinds = rkinds(l, &ng);
@@ -521,6 +533,7 @@ static void module_free(void *ctx) {
 	ak_free(m->ints);
 	ak_free(m->floats);
 	ak_free(m->builtins);
+	ak_free(m->bleaf);
 	for (uint32_t i = 0; i < m->ntests; i++) {
 		ak_release(m->tests[i].name);
 		for (uint32_t k = 0; k < 2 * m->tests[i].nparams; k++) ak_release(m->tests[i].params[k]);
@@ -638,7 +651,11 @@ ak_module *ak_module_extend(ak_module *b, const uint8_t *p, size_t n, char *err,
 	k = count(l, 4);
 	m->nbuiltins = nbuiltins + k;
 	m->builtins = ak_alloc(sizeof(ak_builtin_fn) * (m->nbuiltins ? m->nbuiltins : 1));
-	if (nbuiltins) memcpy(m->builtins, b->builtins, sizeof(ak_builtin_fn) * nbuiltins);
+	m->bleaf = ak_alloc(m->nbuiltins ? m->nbuiltins : 1);
+	if (nbuiltins) {
+		memcpy(m->builtins, b->builtins, sizeof(ak_builtin_fn) * nbuiltins);
+		memcpy(m->bleaf, b->bleaf, nbuiltins);
+	}
 	read_builtins(m, l, nbuiltins, k);
 	uint32_t ng;
 	uint8_t *gk = rkinds(l, &ng);

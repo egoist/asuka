@@ -807,8 +807,19 @@ func (g *gen) entry(i int) {
 	g.p("static ak_ret f%d_c(ak_closure *C, uintptr_t lim, ak_val *A) {\n", i)
 	g.p("\tAK_UNUSED(A);\n")
 	g.p("\tAK_CG_ENTER(lim);\n")
+	// Too many for values: the block itself. The VM's (CALL's) are its
+	// registers, which the code the body calls may move: copied. A mut
+	// fn's is already a copy (call_native_mut), whose receiver the body
+	// writes.
+	wide := int(f.NParams) > maxValueParams
+	copied := wide && f.Flags&bc.FMut == 0
+	if copied {
+		g.p("\tak_val A_[%d];\n\tmemcpy(A_, A, sizeof A_);\n", f.NParams)
+	}
 	g.p("\tak_ret r_ = f%d_(", i)
-	if int(f.NParams) > maxValueParams {
+	if copied {
+		g.p("A_, ")
+	} else if wide {
 		g.p("A, ")
 	} else {
 		for p := 0; p < int(f.NParams); p++ {

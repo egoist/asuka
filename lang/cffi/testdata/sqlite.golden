@@ -140,7 +140,7 @@ static ak_val ak_ffi_0_db_blob(ak_val *a, uint32_t n) {
 	const ak_bytes *b1 = a[1].p;
 	if (ak_error_pending()) return (ak_val){0};
 	ak_ffi_enter();
-	uint64_t r = ak_ffi_0_c_db_blob(x0, b1 ? b1->data : NULL, b1 ? (size_t)b1->len : 0, (a[2].p ? (void *)(intptr_t)((const ak_box *)a[2].p)->v.i : NULL));
+	uint64_t r = ak_ffi_0_c_db_blob(x0, b1 ? b1->data : NULL, b1 ? (size_t)b1->len : 0, (a[2].p ? ak_ffi_int_ptr(((const ak_box *)a[2].p)->v.i) : NULL));
 	ak_ffi_leave();
 	return (ak_val){.i = (int64_t)r};
 }

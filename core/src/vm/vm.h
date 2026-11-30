@@ -25,7 +25,13 @@ typedef ak_val (*ak_builtin_fn)(ak_val *args, uint32_t nargs);
 // ak_builtin_register makes fn callable by name. Builtins are registered
 // once, before modules load (ak_vm_builtins_init registers the core's).
 void ak_builtin_register(const char *name, ak_builtin_fn fn);
+// ak_builtin_register_flags is ak_builtin_register with its flags
+// (rt/lib.h's AK_LIB_*).
+void ak_builtin_register_flags(const char *name, ak_builtin_fn fn, uint32_t flags);
 ak_builtin_fn ak_builtin_find(const char *name);
+// ak_builtin_flags_of is the flags name was registered with (0: none,
+// or not registered).
+uint32_t ak_builtin_flags_of(const char *name);
 void ak_vm_builtins_init(void);
 // ak_vm_init sets the VM up: its builtins, and the signal graph's hold
 // on its errors. Once, on the main thread, before loading a module.

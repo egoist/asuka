@@ -1304,13 +1304,15 @@ static void dismissed(void *ctx);
 
 static ak_val sheet_content(ak_closure *c, ak_val *a, uint32_t n) {
 	AK_UNUSED(a), AK_UNUSED(n);
-	content_ctx *cc = (content_ctx *)(uintptr_t)c->caps[0].i;
+	content_ctx *cc = c->caps[0].p;
 	content_fn(cc);
 	ak_view *v = cc->out;
 	cc->out = NULL;
 	return (ak_val){.p = v};
 }
 
+// A capture C keeps a pointer of its own in (.p), which the closure
+// neither retains nor releases.
 static const uint8_t int_cap[] = {AK_K_INT};
 
 static void present(router_t *rt, inst *in, entry *e, const edesc *d) {
@@ -1319,7 +1321,7 @@ static void present(router_t *rt, inst *in, entry *e, const edesc *d) {
 	const ak_val *corner = key_of(route, AK_KEY_ROUTE_CORNER_RADIUS);
 	content_ctx cc = {rt, in, e, d, NULL};
 	ak_closure *c = ak_closure_new(sheet_content, NULL, 1, int_cap);
-	c->caps[0].i = (int64_t)(uintptr_t)&cc;
+	c->caps[0].p = &cc;  // a pointer, not retained (int_cap)
 	ak_sheet_opts o = {
 	    .detents = dv ? dv->p : NULL,
 	    .corner = corner && corner->f > 0 ? (float)corner->f : 0,
@@ -1429,7 +1431,7 @@ static void stack_popped(void *ctx, ak_view *screen) {
 static void chose(router_t *rt, inst *in, int64_t i);
 
 static ak_val tab_chosen(ak_closure *c, ak_val *a, uint32_t n) {
-	inst *in = (inst *)(uintptr_t)c->caps[0].i;
+	inst *in = c->caps[0].p;
 	if (n > 0) chose(in->rt, in, a[0].i);
 	return (ak_val){0};
 }
@@ -1471,7 +1473,7 @@ static ak_view *nav_view(router_t *rt, inst *in, const ndesc *d) {
 			ak_vec_push(&in->entries, NULL);
 		}
 		ak_closure *c = ak_closure_new(tab_chosen, NULL, 1, int_cap);
-		c->caps[0].i = (int64_t)(uintptr_t)in;
+		c->caps[0].p = in;  // a pointer, not retained (int_cap)
 		ak_ui_on(tabs, AK_EV_TABS_CHANGE, c);
 		ak_release(c);
 		ak_ui_set(tabs, AK_KEY_TABS_SELECTED, (ak_val){.i = d->sel});

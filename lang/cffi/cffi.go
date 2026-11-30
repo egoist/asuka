@@ -185,9 +185,9 @@ func (g *gen) scalarIn(t *check.CType, v string) string {
 	case t.Kind == check.CBool:
 		return v + ".i != 0"
 	case t.Kind == check.CPointer && !t.Opt:
-		return fmt.Sprintf("(void *)(intptr_t)%s.i", v)
+		return fmt.Sprintf("ak_ffi_int_ptr(%s.i)", v)
 	case t.Kind == check.CPointer:
-		return fmt.Sprintf("(%s.p ? (void *)(intptr_t)((const ak_box *)%s.p)->v.i : NULL)", v, v)
+		return fmt.Sprintf("(%s.p ? ak_ffi_int_ptr(((const ak_box *)%s.p)->v.i) : NULL)", v, v)
 	case t.Kind == check.CString:
 		return fmt.Sprintf("(%s.p ? (const char *)((const ak_str *)%s.p)->data : NULL)", v, v)
 	}
@@ -205,9 +205,9 @@ func scalarOut(t *check.CType, x string) string {
 	case t.Kind == check.CBool:
 		return fmt.Sprintf("(ak_val){.i = %s ? 1 : 0}", x)
 	case t.Kind == check.CPointer && !t.Opt:
-		return fmt.Sprintf("(ak_val){.i = (int64_t)(intptr_t)%s}", x)
+		return fmt.Sprintf("(ak_val){.i = ak_ffi_ptr_int(%s)}", x)
 	case t.Kind == check.CPointer:
-		return fmt.Sprintf("(%s ? (ak_val){.p = ak_box_new(AK_K_INT, (ak_val){.i = (int64_t)(intptr_t)%s})} : (ak_val){.p = NULL})", x, x)
+		return fmt.Sprintf("(%s ? (ak_val){.p = ak_box_new(AK_K_INT, (ak_val){.i = ak_ffi_ptr_int(%s)})} : (ak_val){.p = NULL})", x, x)
 	}
 	return ""
 }

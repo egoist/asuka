@@ -651,7 +651,9 @@ static inline bool ak_cg_stack_low(uintptr_t lim) {
 // sp, x28) and a direct body takes no limit: no register of a recursing
 // function's holds it, and no call passes it on. Elsewhere (amd64, the
 // web, a C compiler without the flag) the limit is a direct body's
-// parameter, lim_: the C cgen writes is the same either way.
+// parameter, lim_: the C cgen writes is the same either way; and under
+// Fil-C (lang/compile's TestRunFilC), which can't check asm that writes
+// a register the compiler doesn't know of.
 //
 //   AK_CG_LIM_P   a direct body's parameter after its closure: ", uintptr_t lim_", or none
 //   AK_CG_LIM_T   its type, in a pointer to a body's type: ", uintptr_t", or none
@@ -659,7 +661,7 @@ static inline bool ak_cg_stack_low(uintptr_t lim) {
 //   AK_CG_LIM     the limit's value (for an ak_direct_body, which takes it)
 //   AK_CG_CHECK(l)   goes to label l when the stack is past the limit
 //   AK_CG_ENTER(lim), AK_CG_LEAVE()   a way in from the core: the limit set, and the core's put back
-#if defined(__aarch64__) && defined(AK_CG_X28) && (defined(__GNUC__) || defined(__clang__))
+#if defined(__aarch64__) && defined(AK_CG_X28) && (defined(__GNUC__) || defined(__clang__)) && !defined(__FILC__)
 #define AK_CG_LIM_P
 #define AK_CG_LIM_T
 #define AK_CG_LIM_A
@@ -761,7 +763,7 @@ static inline bool ak_op_pushes(const ak_co *co, const ak_closure *c) {
 // common case (room for the frame and its registers, not a mut fn) is
 // stores, not ak_vm_push's general path.
 static inline bool ak_op_apush(ak_co *co, const ak_func *f, ak_closure *clos, ak_val *args, uint32_t nargs, uint16_t dst, uint32_t callpc) {
-	if (AK_UNLIKELY(co->nframes >= AK_VM_MAX_FRAMES || nargs != f->nparams || co->nframes == co->fcap || (f->flags & AK_F_MUT) || co->top + f->nregs > co->cap))
+	if (AK_UNLIKELY(AK_STRESS || co->nframes >= AK_VM_MAX_FRAMES || nargs != f->nparams || co->nframes == co->fcap || (f->flags & AK_F_MUT) || co->top + f->nregs > co->cap))
 		return ak_vm_push(co, f, clos, args, nargs, dst, false, callpc);
 	uint32_t base = co->top;
 	ak_val *R = co->regs + base;

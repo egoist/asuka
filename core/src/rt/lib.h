@@ -13,9 +13,20 @@
 
 typedef ak_val (*ak_lib_fn)(ak_val *args, uint32_t nargs);
 
+// A builtin's flags (ak_lib_entry's).
+enum {
+	// AK_LIB_LEAF: it runs no Asuka code (no closure it's given, no
+	// value's own equals, hash, description or toJSON, no follow), so the
+	// VM gives it its arguments in the registers themselves rather than
+	// a copy (interp.c's call_copied): nothing it calls can move them.
+	// An AK_STRESS build checks it (a frame pushed in one panics).
+	AK_LIB_LEAF = 1,
+};
+
 typedef struct {
 	const char *name;
 	ak_lib_fn fn;
+	uint32_t flags;  // AK_LIB_*
 } ak_lib_entry;
 
 // The standard library's functions, NULL-terminated.
