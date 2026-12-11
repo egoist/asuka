@@ -1,0 +1,116 @@
+// A match or if let inside a view prop binds ordinary locals, not
+// view memos (issue #127).
+
+enum SyncState {
+  idle
+  failed(message: string)
+  code(n: int)
+}
+
+enum Outer {
+  empty
+  wrap(inner: SyncState)
+}
+
+struct Cursor {
+  line: int
+  col: int
+}
+
+component Badge {
+  prop label: string
+  Text(label)
+}
+
+component Root {
+  state status: [string: SyncState] = ["a": .idle]
+  state cursor = Cursor(line: 1, col: 3)
+  state outer: Outer = .wrap(inner: .idle)
+
+  let s = status["a"] ?? .idle
+
+  Column {
+    Text(match s {
+      .failed(m) => m
+      .code(n) => "code {n}"
+      .idle => "Up to date"
+    })
+    Text(if let .failed(m) = s {
+      "if: {m}"
+    } else {
+      "if: ok"
+    })
+    Text(match cursor {
+      Cursor(line, col) => "pos {line}:{col}"
+    })
+    Text(if let Cursor(line: 2, col) = cursor {
+      "line2:{col}"
+    } else {
+      "not line 2"
+    })
+    Badge {
+      label: match s {
+        .failed(m) => "badge: {m}"
+        .code(n) => "badge: {n}"
+        .idle => "badge: ok"
+      }
+    }
+    match outer {
+      .wrap(inner) => Text(match inner {
+        .failed(m) => "nested: {m}"
+        .code(n) => "nested: {n}"
+        .idle => "nested: ok"
+      })
+      .empty => Text("empty")
+    }
+    Text(match s {
+      .failed(m) => {
+        let msg = m
+        "block: {msg}"
+      }
+      _ => "block: none"
+    })
+    Button("Fail") {
+      on press {
+        status["a"] = .failed(message: "the connection was refused")
+        outer = .wrap(inner: .failed(message: "timeout"))
+      }
+    }
+    Button("Code") {
+      on press {
+        status["a"] = .code(n: 42)
+        cursor = Cursor(line: 2, col: 9)
+        outer = .wrap(inner: .code(n: 7))
+      }
+    }
+  }
+}
+
+app { Root() }
+
+test "prop match and if let follow state without crashing" {
+  let app = mount(Root())
+  app.expect("Up to date")
+  app.expect("if: ok")
+  app.expect("pos 1:3")
+  app.expect("not line 2")
+  app.expect("badge: ok")
+  app.expect("nested: ok")
+  app.expect("block: none")
+
+  app.tap("Fail")
+  app.expect("the connection was refused")
+  app.expect("if: the connection was refused")
+  app.expect("badge: the connection was refused")
+  app.expect("nested: timeout")
+  app.expect("block: the connection was refused")
+
+  app.tap("Code")
+  app.expect("code 42")
+  app.expect("if: ok")
+  app.expect("pos 2:9")
+  app.expect("line2:9")
+  app.expect("badge: 42")
+  app.expect("nested: 7")
+  app.expect("block: none")
+}

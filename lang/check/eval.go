@@ -65,17 +65,17 @@ func (p *Program) CheckEval(file string, vars []EvalVar, src string, want Type) 
 	pkg, scope := p.fileScope(file)
 
 	savedPkg, savedScope, savedCtx := c.pkg, c.scope, c.ctx
-	savedTry, savedAwait, savedHandled, savedLoops, savedView := c.inTry, c.inAwait, c.handled, c.loops, c.view
+	savedTry, savedAwait, savedHandled, savedLoops := c.inTry, c.inAwait, c.handled, c.loops
 	savedPartial := c.partial
 	nd, nw := len(c.diags), len(c.warns)
 	defer func() {
 		c.pkg, c.scope, c.ctx = savedPkg, savedScope, savedCtx
-		c.inTry, c.inAwait, c.handled, c.loops, c.view = savedTry, savedAwait, savedHandled, savedLoops, savedView
+		c.inTry, c.inAwait, c.handled, c.loops = savedTry, savedAwait, savedHandled, savedLoops
 		c.partial = savedPartial
 		c.diags, c.warns = c.diags[:nd], c.warns[:nw]
 	}()
 	c.pkg, c.ctx = pkg, nil
-	c.inTry, c.inAwait, c.handled, c.loops, c.view, c.partial = 0, 0, 0, 0, false, nil
+	c.inTry, c.inAwait, c.handled, c.loops, c.partial = 0, 0, 0, 0, nil
 	c.scope = scope
 
 	var self *Var

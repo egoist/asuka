@@ -698,10 +698,7 @@ func (c *Checker) forStmt(s *syntax.ForStmt, view bool) {
 		saved := c.ctx
 		row := c.enter(CtxBuilder, s.Body, "row")
 		c.forBindings(fi, s.Pattern, RowItem, row)
-		savedView := c.view
-		c.view = true
 		c.viewItems(s.Body.Items, nil)
-		c.view = savedView
 		c.leave(saved)
 		return
 	}
@@ -967,7 +964,7 @@ func (c *Checker) catchClause(cl *syntax.CatchClause) {
 		}
 		ci.Type, ci.Case = tn, k
 		c.info.Cases[p] = k
-		c.caseArgs(p, k, tn.Type)
+		c.caseArgs(p, k, tn.Type, LocalVar)
 	default:
 		c.errorf(cl.Pattern, diag.InvalidCatch, "catch takes a name (catch e), a typed one (catch e: T) or a case (catch T.case)")
 	}
@@ -1055,7 +1052,7 @@ func (c *Checker) pattern(p syntax.Pattern, t Type, kind VarKind) {
 			c.errorf(p, diag.InvalidPattern, "a | pattern can't bind names: match the cases in arms of their own")
 		}
 	case *syntax.CasePat:
-		if !c.casePattern(p, t) {
+		if !c.casePattern(p, t, kind) {
 			// Its names are bound all the same, so that what reads them
 			// isn't reported too.
 			for _, a := range p.Args {
@@ -1068,9 +1065,9 @@ func (c *Checker) pattern(p syntax.Pattern, t Type, kind VarKind) {
 // casePattern checks a case's (or a struct's) pattern, and reports whether
 // it bound its payload's patterns: not when it reported what's wrong
 // with it.
-func (c *Checker) casePattern(p *syntax.CasePat, t Type) bool {
+func (c *Checker) casePattern(p *syntax.CasePat, t Type, kind VarKind) bool {
 	if st := c.patternStruct(p); st != nil {
-		c.structPattern(p, st, t)
+		c.structPattern(p, st, t, kind)
 		return true
 	}
 	et := Unopt(t)
@@ -1111,7 +1108,7 @@ func (c *Checker) casePattern(p *syntax.CasePat, t Type) bool {
 				return false
 			}
 			c.info.Cases[p] = k
-			c.caseArgs(p, k, tt)
+			c.caseArgs(p, k, tt, kind)
 			return true
 		}
 		if n, ok := et.(*Named); !ok || n.Obj != tn {
@@ -1128,18 +1125,14 @@ func (c *Checker) casePattern(p *syntax.CasePat, t Type) bool {
 		return false
 	}
 	c.info.Cases[p] = k
-	c.caseArgs(p, k, et)
+	c.caseArgs(p, k, et, kind)
 	return true
 }
 
 // caseArgs checks a case pattern's payload patterns.
-func (c *Checker) caseArgs(p *syntax.CasePat, k *Case, t Type) {
+func (c *Checker) caseArgs(p *syntax.CasePat, k *Case, t Type, kind VarKind) {
 	if !p.Lparen.IsValid() {
 		return
-	}
-	kind := LocalVar
-	if c.view {
-		kind = ViewMemo
 	}
 	if len(p.Args) != len(k.Params) {
 		c.errorf(p, diag.InvalidPattern, "case %s has %s", k.Name, plural(len(k.Params), "payload value", "payload values"))
@@ -1825,24 +1818,23 @@ func (c *Checker) localFnBody(lf *LocalFn) {
 }
 
 // bodyWhere is where the checker is in the code around a body of its own
-// (a local fn's, a cleanup's): in a try, an await, a do's catch, loops, a
-// view, a defer, none of which reach into that body.
+// (a local fn's, a cleanup's): in a try, an await, a do's catch, loops,
+// a defer, none of which reach into that body.
 type bodyWhere struct {
 	inTry, inAwait, handled, loops, inDefer int
-	view                                    bool
 	partial                                 *partialCatch
 }
 
 // enterBody starts a body of its own, returning where it was for
 // leaveBody.
 func (c *Checker) enterBody() bodyWhere {
-	w := bodyWhere{c.inTry, c.inAwait, c.handled, c.loops, c.inDefer, c.view, c.partial}
-	c.inTry, c.inAwait, c.handled, c.loops, c.inDefer, c.view, c.partial = 0, 0, 0, 0, 0, false, nil
+	w := bodyWhere{c.inTry, c.inAwait, c.handled, c.loops, c.inDefer, c.partial}
+	c.inTry, c.inAwait, c.handled, c.loops, c.inDefer, c.partial = 0, 0, 0, 0, 0, nil
 	return w
 }
 
 func (c *Checker) leaveBody(w bodyWhere) {
-	c.inTry, c.inAwait, c.handled, c.loops, c.inDefer, c.view, c.partial = w.inTry, w.inAwait, w.handled, w.loops, w.inDefer, w.view, w.partial
+	c.inTry, c.inAwait, c.handled, c.loops, c.inDefer, c.partial = w.inTry, w.inAwait, w.handled, w.loops, w.inDefer, w.partial
 }
 
 // invalidTypeParams declares the type parameters a local fn can't have

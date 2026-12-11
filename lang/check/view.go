@@ -191,8 +191,8 @@ func (c *Checker) memberValue(m *Member) {
 	}
 	comp := m.Owner.Comp
 	savedScope, savedCtx, savedPkg := c.scope, c.ctx, c.pkg
-	savedTry, savedAwait, savedHandled, savedView, savedLoad := c.inTry, c.inAwait, c.handled, c.view, c.loadOK
-	c.inTry, c.inAwait, c.handled, c.view = 0, 0, 0, false
+	savedTry, savedAwait, savedHandled, savedLoad := c.inTry, c.inAwait, c.handled, c.loadOK
+	c.inTry, c.inAwait, c.handled = 0, 0, 0
 	c.pkg = m.Owner.Pkg
 	c.scope = comp.Ctx.scope
 	c.ctx = comp.Ctx
@@ -233,7 +233,7 @@ func (c *Checker) memberValue(m *Member) {
 		c.leave(comp.Ctx)
 	}
 	c.scope, c.ctx, c.pkg = savedScope, savedCtx, savedPkg
-	c.inTry, c.inAwait, c.handled, c.view, c.loadOK = savedTry, savedAwait, savedHandled, savedView, savedLoad
+	c.inTry, c.inAwait, c.handled, c.loadOK = savedTry, savedAwait, savedHandled, savedLoad
 	if m.Type == nil {
 		m.Type = t
 	}
@@ -344,10 +344,7 @@ func (c *Checker) screenRoot(t *TypeName, items []syntax.Item) {
 		return
 	}
 	c.resolveType(tn)
-	savedView := c.view
-	c.view = true
 	c.record(call, c.componentCall(call, tn))
-	c.view = savedView
 }
 
 func (c *Checker) taskDecl(d *syntax.TaskDecl) {
@@ -401,10 +398,7 @@ func (c *Checker) deps(deps []syntax.Expr) {
 // viewBlock checks the view items of a component's body or app: what it
 // shows.
 func (c *Checker) viewBlock(items []syntax.Item, el *ElementCall, what string) {
-	savedView := c.view
-	c.view = true
 	c.viewItems(items, el)
-	c.view = savedView
 }
 
 // viewItems checks items in a view: elements, control flow, View values.
@@ -646,10 +640,7 @@ func (c *Checker) propValue(x syntax.Expr, m *Member, what string) {
 	t := c.memberType(m)
 	if Identical(Unopt(t), View) {
 		c.enter(CtxBuilder, x, "slot")
-		savedView := c.view
-		c.view = true
 		c.assign(x, t, what)
-		c.view = savedView
 		c.leave(saved)
 		return
 	}
@@ -720,10 +711,7 @@ func (c *Checker) elementBlock(items []syntax.Item, ec *ElementCall) {
 	}
 	if comp.Native && !LazyChildren(ec) {
 		// An element's children are built in place.
-		savedView := c.view
-		c.view = true
 		c.viewItems(children, ec)
-		c.view = savedView
 		if comp.Element != nil && comp.Element.Name == "Alert" {
 			c.alertChildren(children)
 		}
@@ -735,10 +723,7 @@ func (c *Checker) elementBlock(items []syntax.Item, ec *ElementCall) {
 	// A component's: one builder of them all, its children prop.
 	saved := c.ctx
 	c.enter(CtxBuilder, children[0], "children")
-	savedView := c.view
-	c.view = true
 	c.viewItems(children, ec)
-	c.view = savedView
 	c.leave(saved)
 }
 
@@ -1045,8 +1030,8 @@ func (c *Checker) onHandler(h *syntax.OnHandler, ec *ElementCall) {
 	}
 	ctx := c.enter(kind, h, ec.Comp.name+".on "+h.Name.Name)
 	ctx.Async, ctx.Throws = !builds, true
-	savedView, savedLoops, savedTry, savedAwait, savedHandled := c.view, c.loops, c.inTry, c.inAwait, c.handled
-	c.view, c.loops, c.inTry, c.inAwait, c.handled = false, 0, 0, 0, 0
+	savedLoops, savedTry, savedAwait, savedHandled := c.loops, c.inTry, c.inAwait, c.handled
+	c.loops, c.inTry, c.inAwait, c.handled = 0, 0, 0, 0
 	if m == nil || m.Kind != EventMember {
 		c.errorf(h.Name, diag.UnknownEvent, "%s has no event %s%s", ec.Comp.name, h.Name.Name, c.eventSuggest(comp, h.Name.Name))
 		for _, p := range h.Params {
@@ -1071,12 +1056,11 @@ func (c *Checker) onHandler(h *syntax.OnHandler, ec *ElementCall) {
 	}
 	if builds {
 		// What shows instead: views, as a builder's.
-		c.view = true
 		c.viewItems(h.Body.Items, nil)
 	} else {
 		c.stmts(h.Body.Items)
 	}
-	c.view, c.loops, c.inTry, c.inAwait, c.handled = savedView, savedLoops, savedTry, savedAwait, savedHandled
+	c.loops, c.inTry, c.inAwait, c.handled = savedLoops, savedTry, savedAwait, savedHandled
 	c.leave(saved)
 	if !builds && ctx.Awaits && !comp.Native {
 		c.holdsHandler(saved)
@@ -1181,12 +1165,9 @@ func (c *Checker) bindItem(b *syntax.BindItem, ec *ElementCall) {
 	c.leave(saved)
 	ctx := c.enter(CtxHandler, b.Target, ec.Comp.name+".bind "+b.Name.Name)
 	ctx.Throws = true
-	savedView := c.view
-	c.view = false
 	v := &Var{object: object{"_value", b.Start}, Type: m.Type, Ctx: ctx}
 	ctx.Params = append(ctx.Params, v)
 	c.lvalue(b.Target, "bind")
-	c.view = savedView
 	c.leave(saved)
 	if !IsInvalid(t) && !Identical(t, m.Type) {
 		c.errorf(b.Target, diag.TypeMismatch, "bind %s takes %s, and this is %s", b.Name.Name, aType(m.Type), aType(t))
@@ -1220,10 +1201,7 @@ func (c *Checker) slotItem(s *syntax.SlotItem, ec *ElementCall) {
 	}
 	saved := c.ctx
 	c.enter(CtxBuilder, s.Body, s.Name.Name)
-	savedView := c.view
-	c.view = true
 	c.viewItems(s.Body.Items, nil)
-	c.view = savedView
 	c.leave(saved)
 	ec.Slots = append(ec.Slots, &SlotArg{Prop: m, Block: s.Body, Item: s})
 }
@@ -1411,10 +1389,7 @@ func (c *Checker) viewCondChain(s *syntax.IfStmt) {
 	c.openScope()
 	vc := &ViewCond{}
 	// The chain's names are its closure's locals.
-	savedView := c.view
-	c.view = false
 	c.cond(s.Cond)
-	c.view = savedView
 	vc.Chain = CondVars(c.info, s.Cond)
 	c.closeScope()
 	c.leave(saved)

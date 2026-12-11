@@ -178,8 +178,8 @@ func (c *Checker) styleBody(d *StyleDef) {
 	}
 	d.state = 1
 	savedScope, savedCtx := c.scope, c.ctx
-	savedTry, savedAwait, savedHandled, savedLoops, savedView := c.inTry, c.inAwait, c.handled, c.loops, c.view
-	c.inTry, c.inAwait, c.handled, c.loops, c.view = 0, 0, 0, 0, false
+	savedTry, savedAwait, savedHandled, savedLoops := c.inTry, c.inAwait, c.handled, c.loops
+	c.inTry, c.inAwait, c.handled, c.loops = 0, 0, 0, 0
 	c.scope = d.scope
 	c.ctx = nil
 	d.Ctx = c.enter(CtxStyle, d.Decl, "style "+d.name)
@@ -195,7 +195,7 @@ func (c *Checker) styleBody(d *StyleDef) {
 	d.Items = c.styleItems(d.Decl.Body.Items, d, "")
 	c.leave(nil)
 	c.scope, c.ctx = savedScope, savedCtx
-	c.inTry, c.inAwait, c.handled, c.loops, c.view = savedTry, savedAwait, savedHandled, savedLoops, savedView
+	c.inTry, c.inAwait, c.handled, c.loops = savedTry, savedAwait, savedHandled, savedLoops
 	d.state = 2
 }
 

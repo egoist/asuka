@@ -171,9 +171,6 @@ func (c *Checker) routeChildren(children []syntax.Item, ec *ElementCall) {
 		}
 		c.routePath = joinPattern(c.routePath, p)
 	}
-	savedView := c.view
-	c.view = true
-	defer func() { c.view = savedView }()
 	for _, it := range children {
 		if es, ok := it.(*syntax.ExprStmt); ok {
 			if lam, ok := unparen(es.X).(*syntax.LambdaExpr); ok && isRoute {
@@ -372,10 +369,7 @@ func (c *Checker) builderLambda(lam *syntax.LambdaExpr, ft *FuncType, what strin
 	case syntax.Expr:
 		rb.Items = []syntax.Item{&syntax.ExprStmt{Span: b.Range(), X: b}}
 	}
-	savedView := c.view
-	c.view = true
 	c.viewItems(rb.Items, nil)
-	c.view = savedView
 	c.leave(saved)
 	c.info.BuilderLambdas[lam] = rb
 	c.record(lam, ft)
