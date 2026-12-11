@@ -382,4 +382,28 @@ func TestBuildAndroid(t *testing.T) {
 	if want := []string{"base/lib/arm64-v8a/libasuka.so", "base/lib/armeabi-v7a/libasuka.so", "base/lib/x86_64/libasuka.so"}; !slices.Equal(libs, want) {
 		t.Errorf("the .aab's cores: %v, want %v", libs, want)
 	}
+
+	// --apk --abi builds and packages only the requested ABI.
+	apkOut := t.TempDir()
+	if err := buildAndroid(projectApp(t, dir, nil), &buildOptions{out: apkOut, apk: true, abis: []string{"arm64-v8a"}}); err != nil {
+		t.Fatal(err)
+	}
+	apks, _ := filepath.Glob(filepath.Join(apkOut, "*.apk"))
+	if len(apks) != 1 {
+		t.Fatalf("%v", apks)
+	}
+	az, err := zip.OpenReader(apks[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer az.Close()
+	var apkLibs []string
+	for _, f := range az.File {
+		if strings.HasSuffix(f.Name, "/libasuka.so") {
+			apkLibs = append(apkLibs, f.Name)
+		}
+	}
+	if want := []string{"lib/arm64-v8a/libasuka.so"}; !slices.Equal(apkLibs, want) {
+		t.Errorf("the --abi arm64-v8a .apk's cores: %v, want %v", apkLibs, want)
+	}
 }

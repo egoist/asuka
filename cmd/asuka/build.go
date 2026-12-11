@@ -32,6 +32,7 @@ type buildOptions struct {
 	xcframework  bool     // iOS: an .xcframework to embed in another app
 	aar          bool     // Android: an .aar to embed in another app
 	apk          bool     // Android: a release .apk to install directly
+	abis         []string // Android, Wear OS, with --apk: the ABIs to build (--abi)
 	update       bool     // iOS and Android: an over-the-air update of the app's code, not a build
 	arch         string   // the Mac, Linux and Windows: amd64 or arm64
 	packages     []string // the Mac, Windows, Linux: the packages to make (--package)
@@ -60,7 +61,8 @@ func buildFlags(o *buildOptions) *flagSet {
 	fs.String(&o.base, "base", 0, "", "web: the `path` the site is served at, \"/app/\" for https://example.com/app/ (default: asuka.toml's web.base, else \"/\")")
 	fs.String(&o.arch, "arch", 0, "", "the Mac: arm64 or amd64 (Intel; default: arm64); Linux: amd64 or arm64 (default: this machine's, else amd64); Windows: amd64 or arm64 (default: amd64, which runs on Windows on Arm too)")
 	packageFlag(fs, &o.packages)
-	fs.Bool(&o.apk, "apk", 0, "Android, Wear OS: a signed release .apk with every ABI, to install with adb install (testing, sideloading, an emulator), instead of the .aab for Google Play")
+	fs.Bool(&o.apk, "apk", 0, "Android, Wear OS: a signed release .apk with every ABI (or --abi's), to install with adb install (testing, sideloading, an emulator), instead of the .aab for Google Play")
+	abiFlag(fs, &o.abis)
 	fs.Bool(&o.update, "update", 0, "iOS, tvOS, watchOS, Android, Wear OS: an over-the-air update of the app's code instead of a build, in dist/updates (tvOS's in dist/tvos/updates, watchOS's in dist/watchos/updates, Wear OS's in dist/wearos/updates): its module, signed, and its manifest, for the platform's builds whose native side it fits (asuka.toml's updates)")
 	fs.Bool(&o.aar, "aar", 0, "Android: an .aar, the app to embed in an app made in Android Studio (start dev.asuka.AsukaActivity)")
 	fs.String(&o.distribution, "distribution", 0, "app-store", "iOS: app-store, ad-hoc or development")
@@ -102,6 +104,27 @@ func packageFlag(fs *flagSet, p *[]string) {
 			if x = strings.TrimSpace(x); x != "" {
 				*p = append(*p, x)
 			}
+		}
+		return nil
+	})
+}
+
+// abiFlag is --abi: the Android ABIs an --apk build carries, comma
+// separated or the flag given again.
+func abiFlag(fs *flagSet, p *[]string) {
+	fs.Func("abi", 0, "Android, Wear OS, with --apk: the `abis` to build of arm64-v8a, armeabi-v7a and x86_64, comma separated (default: all)", func(s string) error {
+		added := false
+		for _, x := range strings.Split(s, ",") {
+			if x = strings.TrimSpace(x); x != "" {
+				if !slices.ContainsFunc(androidABIs, func(a androidABI) bool { return a.abi == x }) {
+					return fmt.Errorf("%q isn't an Android ABI (%s)", x, strings.Join(androidABINames(), ", "))
+				}
+				*p = append(*p, x)
+				added = true
+			}
+		}
+		if !added {
+			return fmt.Errorf("one of %s", strings.Join(androidABINames(), ", "))
 		}
 		return nil
 	})
@@ -149,6 +172,9 @@ func cmdBuild(args []string) error {
 		o.arch, o.target = arch, ""
 	}
 	if program && (o.platform == "" || desktopPlatform(o.platform)) || o.target != "" {
+		if len(o.abis) > 0 {
+			return errors.New("--abi is for --target android or wearos with --apk")
+		}
 		proj, err := appbuild.Load(dir)
 		if err != nil {
 			return err
@@ -169,6 +195,14 @@ func cmdBuild(args []string) error {
 	}
 	if len(o.packages) > 0 && !desktopPlatform(o.platform) {
 		return errors.New("--package is for --target mac, windows or linux")
+	}
+	if len(o.abis) > 0 {
+		if o.platform != platformAndroid && o.platform != platformWearOS {
+			return errors.New("--abi is for --target android or wearos with --apk")
+		}
+		if !o.apk || o.aar || o.update {
+			return errors.New("--abi goes with --apk")
+		}
 	}
 	app, err := loadRelease(dir, o.platform)
 	if err != nil {

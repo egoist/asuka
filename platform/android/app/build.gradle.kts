@@ -25,6 +25,9 @@ android {
         versionName = prop("asukaVersionName") ?: "1.0"
         manifestPlaceholders["asukaAppName"] = prop("asukaAppName") ?: "asuka"
         manifestPlaceholders["asukaIcon"] = prop("asukaIcon") ?: "@android:drawable/sym_def_app_icon"
+        prop("asukaAbis")?.split(',')?.filter { it.isNotEmpty() }?.takeIf { it.isNotEmpty() }?.let {
+            ndk { abiFilters.addAll(it) }
+        }
     }
     signingConfigs {
         create("release") {

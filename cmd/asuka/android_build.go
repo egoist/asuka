@@ -5,7 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/asuka/internal/appbuild"
@@ -14,14 +18,48 @@ import (
 	"github.com/egoist/asuka/lang/target"
 )
 
+type androidABI struct {
+	abi, goarch, goarm, clang string
+}
+
 // androidABIs are the ABIs a release build carries: phones (arm64), old
 // phones (armv7) and emulators and Chromebooks (x86_64).
 // clang is the NDK's target triple (its clang's --target, the API level
 // added).
-var androidABIs = []struct{ abi, goarch, goarm, clang string }{
+var androidABIs = []androidABI{
 	{"arm64-v8a", "arm64", "", "aarch64-linux-android"},
 	{"armeabi-v7a", "arm", "7", "armv7a-linux-androideabi"},
 	{"x86_64", "amd64", "", "x86_64-linux-android"},
+}
+
+func androidABINames() []string {
+	names := make([]string, len(androidABIs))
+	for i, a := range androidABIs {
+		names[i] = a.abi
+	}
+	return names
+}
+
+// androidABIsFor resolves --abi names to the subset of androidABIs to
+// build, in canonical order and without duplicates; none given: all.
+func androidABIsFor(names []string) ([]androidABI, error) {
+	if len(names) == 0 {
+		return androidABIs, nil
+	}
+	want := map[string]bool{}
+	for _, n := range names {
+		if !slices.ContainsFunc(androidABIs, func(a androidABI) bool { return a.abi == n }) {
+			return nil, fmt.Errorf("--abi %q: one of %s", n, strings.Join(androidABINames(), ", "))
+		}
+		want[n] = true
+	}
+	var out []androidABI
+	for _, a := range androidABIs {
+		if want[a.abi] {
+			out = append(out, a)
+		}
+	}
+	return out, nil
 }
 
 // buildAndroid makes a release build: an .aab for Google Play, signed
@@ -33,6 +71,13 @@ var androidABIs = []struct{ abi, goarch, goarm, clang string }{
 // Wear OS 3 and later, with the host's Wear module.
 func buildAndroid(app *asukaApp, o *buildOptions) error {
 	start := time.Now()
+	if len(o.abis) > 0 && !o.apk {
+		return errors.New("--abi goes with --apk")
+	}
+	abis, err := androidABIsFor(o.abis)
+	if err != nil {
+		return err
+	}
 	cfg := app.cfg
 	tc, err := newAndroidToolchain(o.verbose)
 	if err != nil {
@@ -58,7 +103,7 @@ and give its password in ASUKA_KEYSTORE_PASSWORD (and ASUKA_KEY_PASSWORD if the 
 	}
 	fmt.Fprintf(progress.Stdout, "asuka: building %s %s (%d) for %s\n", cfg.Name, cfg.Version, cfg.Build, system)
 
-	jni, err := buildAndroidLibs(app, tc, work, platform)
+	jni, err := buildAndroidLibs(app, tc, work, platform, abis)
 	if err != nil {
 		return err
 	}
@@ -104,6 +149,13 @@ and give its password in ASUKA_KEYSTORE_PASSWORD (and ASUKA_KEY_PASSWORD if the 
 		"-PasukaVersionCode=" + strconv.Itoa(cfg.Build), "-PasukaVersionName=" + cfg.Version + cfg.VersionSuffix,
 		"-PasukaIcon=" + icon, "-PasukaJniLibs=" + jni, "-PasukaRes=" + res, "-PasukaManifest=" + manifest,
 		"-PasukaKeystore=" + keystore, "-PasukaKeyAlias=" + alias, "-PasukaNdkVersion=" + filepath.Base(tc.ndk)}
+	if len(o.abis) > 0 {
+		names := make([]string, len(abis))
+		for i, a := range abis {
+			names[i] = a.abi
+		}
+		args = append(args, "-PasukaAbis="+strings.Join(names, ","))
+	}
 	args = append(args, cfg.gradleProps()...)
 	// Passwords go in the environment, not on a command line.
 	secrets := []string{"ORG_GRADLE_PROJECT_asukaKeystorePassword=" + storePass}
@@ -171,10 +223,10 @@ func firstOf(vs ...string) string {
 }
 
 // buildAndroidLibs builds the C core with the app compiled in as a shared
-// library for each ABI a release carries, in work/jniLibs/<abi>/libasuka.so,
+// library for each ABI in abis, in parallel, in work/jniLibs/<abi>/libasuka.so,
 // with its plugins' libraries beside it (plugins.go); its updates
 // platform's (android, or wearos: a watch's are its own).
-func buildAndroidLibs(app *asukaApp, tc *androidToolchain, work, platform string) (string, error) {
+func buildAndroidLibs(app *asukaApp, tc *androidToolchain, work, platform string, abis []androidABI) (string, error) {
 	cfg := app.cfg
 	jni := filepath.Join(work, "jniLibs")
 	os.RemoveAll(jni)
@@ -186,15 +238,54 @@ func buildAndroidLibs(app *asukaApp, tc *androidToolchain, work, platform string
 	if err != nil {
 		return "", err
 	}
-	for _, a := range androidABIs {
+	appC, err := appbuild.AppC(m)
+	if err != nil {
+		return "", err
+	}
+	if err := buildAndroidABIs(abis, func(a androidABI) error {
 		out := filepath.Join(jni, a.abi, "libasuka.so")
-		if err := appbuild.LibWithUpdates(cbuild.Target{OS: "android", Arch: a.goarch}, cbuild.Shared, m, updates, out); err != nil {
-			return "", fmt.Errorf("%s: %v", a.abi, err)
-		}
+		return appbuild.LibWithApp(cbuild.Target{OS: "android", Arch: a.goarch}, cbuild.Shared, m, appC, updates, out)
+	}); err != nil {
+		return "", err
 	}
 	// What the app's sources use decides its manifest's share sheet and
 	// push rewrite, and whether it has Video's player.
 	usedFeatures(app, cfg)
 	cfg.androidFeatures(app, false)
 	return jni, nil
+}
+
+// buildAndroidABIs runs build for each ABI in abis concurrently, bounded
+// by the machine's CPUs, returning the first error in abis's order.
+func buildAndroidABIs(abis []androidABI, build func(androidABI) error) error {
+	if len(abis) == 0 {
+		return nil
+	}
+	if len(abis) == 1 {
+		if err := build(abis[0]); err != nil {
+			return fmt.Errorf("%s: %w", abis[0].abi, err)
+		}
+		return nil
+	}
+	sem := make(chan struct{}, min(len(abis), max(1, runtime.NumCPU())))
+	errs := make([]error, len(abis))
+	var wg sync.WaitGroup
+	for i, a := range abis {
+		wg.Add(1)
+		go func(i int, a androidABI) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if err := build(a); err != nil {
+				errs[i] = fmt.Errorf("%s: %w", a.abi, err)
+			}
+		}(i, a)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

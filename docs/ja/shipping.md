@@ -161,7 +161,7 @@ ASUKA_KEYSTORE_PASSWORD=... asuka build --target android
 
 （鍵のパスワードがキーストアと異なる場合は `ASUKA_KEY_PASSWORD` も渡します。CI では `ASUKA_KEYSTORE` と `ASUKA_KEY_ALIAS` でキーストアとエイリアスを指定します。）これで Google Play 向けの `.aab` ができます。対象は、64 ビットと 32 ビットの ARM のスマートフォンと x86_64（エミュレーター、Chromebook）で、Android 7 以降です。中身は、アーキテクチャごとにコンパイルしたアプリです。Play はこの `.aab` から、各スマートフォンのアーキテクチャだけを含む APK を作ります。`platform/sqlite` を使うアプリでは、各アーキテクチャのアプリに SQLite が組み込まれます。`asuka publish --target android` は、ビルドしてから Google Play にアップロードします（[ストアへの公開](#ストアへの公開)を参照）。
 
-`--apk` を付けると、代わりにすべてのアーキテクチャを含む署名済みのリリース用 `.apk` を作ります。そのままインストールできます（`adb install dist/<Name>.apk`）。リリースビルドのテストや、ストアを通さずにアプリを配るときに使います。
+`--apk` を付けると、代わりにすべてのアーキテクチャを含む署名済みのリリース用 `.apk` を作ります。そのままインストールできます（`adb install dist/<Name>.apk`）。リリースビルドのテストや、ストアを通さずにアプリを配るときに使います。`--abi` を併用すると（`arm64-v8a`、`armeabi-v7a`、`x86_64` をカンマ区切りで指定。例：`--abi arm64-v8a`）、指定した ABI だけをコンパイルしてパッケージできるため、実機テストの高速化や ABI ごとの APK 作成に便利です。
 
 **テレビ**：`asuka.toml` の `[tv]` で `android = true` にすると、Android のビルドは Android TV のアプリにもなり、スマートフォンとテレビで同じ `.aab` を使います。`asuka build --target tvos` は Apple TV のアプリを作ります。tvOS のプロファイルで署名した `.ipa` が `dist/tvos` にでき、`asuka publish --target tvos` でアップロードできます（[ストアへの公開](#ストアへの公開)を参照）。[テレビ](tv.md)を参照してください。
 

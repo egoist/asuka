@@ -59,11 +59,18 @@ func (u *Updates) defines() []string {
 // LibWithUpdates is Lib for a release that takes over-the-air updates
 // (u nil: none).
 func LibWithUpdates(t cbuild.Target, kind cbuild.LibKind, m *bytecode.Module, u *Updates, out string) error {
+	return LibWithApp(t, kind, m, "", u, out)
+}
+
+// LibWithApp is LibWithUpdates with m's C already generated (AppC),
+// so building several ABIs of the same module generates it once; appC ""
+// generates it here.
+func LibWithApp(t cbuild.Target, kind cbuild.LibKind, m *bytecode.Module, appC string, u *Updates, out string) error {
 	var c *bytecode.C
 	if m != nil {
 		c = m.C
 	}
-	return lib(t, kind, m, c, u.defines(), out)
+	return lib(t, kind, m, appC, c, u.defines(), out)
 }
 
 // PlayerLib builds a dev player's core for t into out, as Lib with no
@@ -71,10 +78,10 @@ func LibWithUpdates(t cbuild.Target, kind cbuild.LibKind, m *bytecode.Module, u 
 // compile; nil for none) compiled in, which the module the player loads
 // calls through its ffi.* builtins.
 func PlayerLib(t cbuild.Target, kind cbuild.LibKind, c *bytecode.C, out string) error {
-	return lib(t, kind, nil, c, nil, out)
+	return lib(t, kind, nil, "", c, nil, out)
 }
 
-func lib(t cbuild.Target, kind cbuild.LibKind, m *bytecode.Module, c *bytecode.C, defines []string, out string) error {
+func lib(t cbuild.Target, kind cbuild.LibKind, m *bytecode.Module, appC string, c *bytecode.C, defines []string, out string) error {
 	core, err := cbuild.CoreDir()
 	if err != nil {
 		return err
@@ -86,9 +93,11 @@ func lib(t cbuild.Target, kind cbuild.LibKind, m *bytecode.Module, c *bytecode.C
 	var extra, builtins []string
 	if m != nil {
 		builtins = m.Builtins
-		src, err := AppC(m)
-		if err != nil {
-			return err
+		src := appC
+		if src == "" {
+			if src, err = AppC(m); err != nil {
+				return err
+			}
 		}
 		extra = append(extra, src)
 	}
