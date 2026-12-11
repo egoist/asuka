@@ -8,6 +8,7 @@
 #include "rt/json.h"
 #include "vm/opcodes_gen.h"
 #include "vm/debug.h"
+#include "vm/tcode.h"
 #include "signal/signal.h"
 
 // A range of code an error is caught in, at target: rethrows, a
@@ -76,12 +77,23 @@ struct ak_func {
 	uint8_t *kinds;     // per register
 	uint16_t *refs;     // the reference registers, ascending: what leaving releases
 	uint16_t nrefs;
+	uint16_t *orefs;    // owned reference registers (excludes r0 when AK_FF_BORROW0)
+	uint16_t norefs;
 	uint8_t *capkinds;  // per capture
 	uint16_t ncap;
 	uint8_t ret;        // the result's kind
 	uint8_t flags;      // bytecode.FAsync, FThrows
+	uint8_t fast_flags; // AK_FF_SCALAR, AK_FF_BORROW0, AK_FF_TCODE_SCALAR (tcode.c)
+	uint8_t leaf_kind;  // AK_LEAF_* inlineable pure leaf expression (0 = none)
+	uint16_t leaf_f0;
+	uint16_t leaf_f1;
+	ak_val leaf_k;
 	uint16_t *code;
 	uint32_t ncode;
+	ak_tins *tcode;       // pre-decoded direct-threaded instructions (tcode.c)
+	uint32_t ntcode;
+	uint32_t *tpc;        // [ntcode] -> bytecode pc
+	uint32_t *pc_to_tins; // [ncode] -> tcode index
 	ak_handler *handlers;
 	uint32_t nhandlers;
 	ak_line *lines;
@@ -165,6 +177,10 @@ struct ak_module {
 	// it's made (a server's loops call from several threads).
 	ak_json_types native_types;
 	ak_frozen frozen;  // the constants its init froze (rt.freeze), freed with it
+	ak_ic *ics;        // inline cache entries for CALLI (tcode.c)
+	uint32_t nics;
+	ak_div_magic *mags; // precomputed magic dividers (tcode.c)
+	uint32_t nmags;
 #if AK_VM_DEBUGGER
 	// What the debugger reads (debug.h): the encoding's FNV-1a, as
 	// lang/bytecode's Hash says it, which an extension names its base
@@ -227,9 +243,10 @@ void ak_vm_module_json_types(ak_module *m, ak_json_types *out);
 #endif
 
 // A call frame on a coroutine.
-typedef struct {
+typedef struct ak_frame {
 	const ak_func *fn;
 	ak_closure *clos;  // retained for the call, or NULL
+	const ak_tins *ret_ip; // fast threaded resume pointer (NULL: use pc)
 	uint32_t pc;       // where to resume (in words)
 	uint32_t callpc;   // the caller's call instruction, for its handlers
 	uint32_t base;     // r0's index in the coroutine's registers
@@ -239,6 +256,7 @@ typedef struct {
 	// A mut fn's (AK_F_MUT): where its first argument goes back as it
 	// ends: the coroutine's register at, or (from C) *argp.
 	uint8_t inout;     // 0: none, AK_INOUT_REG or AK_INOUT_PTR
+	uint8_t tscalar;   // 1 if pushed by AK_FF_TCODE_SCALAR fast path (orefs unzeroed)
 	uint32_t at;
 	ak_val *argp;
 } ak_frame;
@@ -268,6 +286,8 @@ typedef struct ak_co {
 	// interpreter reads after each call: set as lim is, for a run, and
 	// once for a thread's main coroutine (call_sync).
 	void *const *err;
+	// Result slot for the active interp_run invocation (saved/restored on reentry).
+	ak_val *out;
 } ak_co;
 
 // ak_vm_untrack_begin stops tracking reads (UNTRACK), saving the running

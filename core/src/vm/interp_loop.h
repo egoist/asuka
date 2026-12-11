@@ -48,7 +48,7 @@ static int INTERP_NAME(ak_co *co, ak_val *out) {
 		R = co->regs + fr->base; \
 	} while (0)
 	// Where the frame resumes, saved before a call (the pc after it).
-#define SAVE() (fr->pc = (uint32_t)(ip - code))
+#define SAVE() do { fr->pc = (uint32_t)(ip - code); fr->ret_ip = NULL; } while (0)
 	// A jump taken (a loop's way round): the debugger may want to see it.
 #define JUMP(off) do { ip += (off); SWITCHPOINT(); } while (0)
 	// The instruction running's pc, for its handlers and its line.
@@ -110,8 +110,12 @@ next:
 	a = ip + 1;
 #if INTERP_HOOKED
 	if (AK_UNLIKELY(!DEBUG_ON())) {
-		SAVE();
-		return AK_RUN_PUSHED;
+		uint32_t cur_pc = (uint32_t)(ip - code);
+		// Only hand back to the fast threaded interpreter at a tcode instruction boundary.
+		if (!F->tcode || F->tpc[F->pc_to_tins[cur_pc]] == cur_pc) {
+			SAVE();
+			return AK_RUN_PUSHED;
+		}
 	}
 	// It may stop here, and wait; it runs none of the app's code. Then
 	// the instruction runs.
@@ -145,7 +149,7 @@ next:
 		R[a[0]].f = M->floats[off32(a + 1)];
 		NEXT();
 	OP(KSTR)
-		setref(R, a[0], ak_retain(M->strings[off32(a + 1)]));
+		setref(R, a[0], M->strings[off32(a + 1)]);
 		NEXT();
 	OP(KNONE)
 		setref(R, a[0], NULL);
@@ -369,12 +373,12 @@ next:
 		bool boundary = fr->boundary;
 		uint16_t dst = fr->dst;
 		if (AK_LIKELY(!fr->inout)) {
-			// ak_vm_pop, inline: the frame's references but the result
+			// ak_vm_pop, inline: the frame's owned references but the result
 			// (a reference register, if it's one of them).
-			const uint16_t *refs = F->refs;
+			const uint16_t *orefs = F->orefs;
 			uint32_t keep = a[0];
-			for (uint32_t j = 0, n = F->nrefs; j < n; j++) {
-				uint32_t r = refs[j];
+			for (uint32_t j = 0, n = F->norefs; j < n; j++) {
+				uint32_t r = orefs[j];
 				if (r != keep) ak_release(R[r].p);
 			}
 			ak_closure *c = fr->clos;

@@ -78,9 +78,9 @@ bool ak_vm_push(ak_co *co, const ak_func *f, ak_closure *clos, ak_val *args, uin
 		if (off >= 0) args = co->regs + off;
 	}
 	ak_val *R = co->regs + base;
-	// Its reference registers start as none (push_fast says why only
-	// those).
-	for (uint32_t j = 0; j < f->nrefs; j++) R[f->refs[j]].p = NULL;
+	// Its owned reference registers start as none (push_fast says why only
+	// those). A borrowed param 0 (AK_FF_BORROW0) is written immediately below.
+	for (uint32_t j = 0; j < f->norefs; j++) R[f->orefs[j]].p = NULL;
 	uint8_t inout = 0;
 	uint32_t at = 0;
 	ak_val *argp = NULL;
@@ -99,6 +99,9 @@ bool ak_vm_push(ak_co *co, const ak_func *f, ak_closure *clos, ak_val *args, uin
 			argp = args;
 		}
 		i = 1;
+	} else if ((f->fast_flags & AK_FF_BORROW0) && nargs) {
+		R[0] = args[0];
+		i = 1;
 	}
 	for (; i < nargs; i++) {
 		R[i] = args[i];
@@ -107,12 +110,13 @@ bool ak_vm_push(ak_co *co, const ak_func *f, ak_closure *clos, ak_val *args, uin
 	co->top = base + f->nregs;
 	if (co->nframes == co->fcap) {
 		co->fcap = co->fcap ? co->fcap * 2 : co->task ? 8 : 64;
+		if (co->fcap > MAX_FRAMES) co->fcap = MAX_FRAMES;
 		co->frames = ak_realloc(co->frames, sizeof(ak_frame) * co->fcap);
 	} else if (AK_STRESS) {
 		co->frames = stress_move(co->frames, sizeof(ak_frame) * co->fcap);
 	}
 	if (clos) ak_retain(clos);
-	co->frames[co->nframes++] = (ak_frame){.fn = f, .clos = clos, .pc = 0, .callpc = callpc, .base = base, .udepth = co->nuntracks, .dst = dst, .boundary = boundary, .inout = inout, .at = at, .argp = argp};
+	co->frames[co->nframes++] = (ak_frame){.fn = f, .clos = clos, .ret_ip = NULL, .pc = 0, .callpc = callpc, .base = base, .udepth = co->nuntracks, .dst = dst, .boundary = boundary, .inout = inout, .tscalar = 0, .at = at, .argp = argp};
 	return true;
 }
 
@@ -144,9 +148,11 @@ void ak_vm_pop(ak_co *co, int keep) {
 		if (keep == 0) ak_retain_val(R[0], (ak_kind)f->kinds[0]);
 		i = 1;
 	}
-	for (uint32_t j = 0; j < f->nrefs; j++) {
-		uint32_t r = f->refs[j];
-		if (r >= i && (int)r != keep) ak_release(R[r].p);
+	if (!fr->tscalar) {
+		for (uint32_t j = 0; j < f->norefs; j++) {
+			uint32_t r = f->orefs[j];
+			if (r >= i && (int)r != keep) ak_release(R[r].p);
+		}
 	}
 	co->top = fr->base;
 	ak_closure *c = fr->clos;
@@ -185,7 +191,12 @@ void ak_vm_traceback(char *buf, size_t cap) {
 		// A function compiled to C tells its line as an error leaves it
 		// (ak_frame_hook): its frame's pc is where it last left.
 		if (fr->fn->resume) continue;
-		uint32_t pc = fr->pc ? fr->pc - 1 : 0, line = line_of(fr->fn, pc);
+		uint32_t fpc = fr->pc;
+		if (fr->ret_ip && fr->fn->tcode) {
+			size_t idx = (size_t)(fr->ret_ip - fr->fn->tcode);
+			if (idx <= fr->fn->ntcode) fpc = fr->fn->tpc[idx];
+		}
+		uint32_t pc = fpc ? fpc - 1 : 0, line = line_of(fr->fn, pc);
 		// The functions inlined where it is: their frames, innermost
 		// first, as if they were called.
 		bool full = false;
@@ -214,7 +225,12 @@ void ak_vm_here(char *buf, size_t cap) {
 	for (uint32_t i = co->nframes; i-- > 0;) {
 		ak_frame *fr = &co->frames[i];
 		if (fr->fn->resume) continue;
-		uint32_t pc = fr->pc ? fr->pc - 1 : 0;
+		uint32_t fpc = fr->pc;
+		if (fr->ret_ip && fr->fn->tcode) {
+			size_t idx = (size_t)(fr->ret_ip - fr->fn->tcode);
+			if (idx <= fr->fn->ntcode) fpc = fr->fn->tpc[idx];
+		}
+		uint32_t pc = fpc ? fpc - 1 : 0;
 		const ak_inline *in = inline_at(fr->fn, pc);
 		const ak_func *f = in ? &fr->fn->mod->funcs[in->func] : fr->fn;
 		const char *name = f->name->data;
@@ -256,15 +272,15 @@ const ak_func *ak_vm_method(void *obj, ak_str *name) {
 // loop. Either way an instruction's code knows its width: ip moves past
 // it as it starts, and a points at its operands.
 
+#if AK_VM_DEBUGGER
 #if !defined(AK_VM_SWITCH) && (defined(__GNUC__) || defined(__clang__))
 #define AK_VM_THREADED 1
 #endif
-
-#define setref ak_op_setref
-
 static inline uint32_t off32(const uint16_t *c) { return (uint32_t)c[0] | (uint32_t)c[1] << 16; }
 static inline int32_t joff(const uint16_t *c) { return (int32_t)off32(c); }
+#endif
 
+#define setref ak_op_setref
 #define store(f, R, a, v) ak_op_store((f)->kinds, R, a, v)
 
 // ---- Calls from the loop into C that may run VM code ----
@@ -336,10 +352,15 @@ static AK_ALWAYS_INLINE ak_frame *push_fast(ak_co *co, const ak_func *f, ak_clos
 	uint32_t base = co->top, nf = co->nframes;
 	if (AK_UNLIKELY(AK_STRESS || nf >= MAX_FRAMES || nf == co->fcap || nargs != f->nparams || (f->flags & AK_F_MUT) || base + f->nregs >= co->cap)) return NULL;
 	ak_val *R = co->regs + base;
-	const uint16_t *refs = f->refs;
-	for (uint32_t j = 0, n = f->nrefs; j < n; j++) R[refs[j]].p = NULL;
+	const uint16_t *orefs = f->orefs;
+	for (uint32_t j = 0, n = f->norefs; j < n; j++) R[orefs[j]].p = NULL;
 	const uint8_t *k = f->kinds;
-	for (uint32_t i = 0; i < nargs; i++) {
+	uint32_t i = 0;
+	if ((f->fast_flags & AK_FF_BORROW0) && nargs) {
+		R[0] = args[0];
+		i = 1;
+	}
+	for (; i < nargs; i++) {
 		R[i] = args[i];
 		ak_retain_val(R[i], (ak_kind)k[i]);
 	}
@@ -347,19 +368,15 @@ static AK_ALWAYS_INLINE ak_frame *push_fast(ak_co *co, const ak_func *f, ak_clos
 	if (clos) ak_retain(clos);
 	ak_frame *fr = &co->frames[nf];
 	co->nframes = nf + 1;
-	*fr = (ak_frame){.fn = f, .clos = clos, .callpc = callpc, .base = base, .udepth = co->nuntracks, .dst = dst, .boundary = boundary};
+	*fr = (ak_frame){.fn = f, .clos = clos, .ret_ip = NULL, .callpc = callpc, .base = base, .udepth = co->nuntracks, .dst = dst, .boundary = boundary};
 	return fr;
 }
 
-// The loop (interp_loop.h): interp_run, and in a build with the
-// debugger interp_hooked, which calls the hook before each instruction,
-// run while the debugger wants to see each one (ak_dbg_on: breakpoints,
-// a step, a pause). Each leaves for the other as the flag changes: its
-// frame resumes where it left (AK_RUN_PUSHED: the run loop comes back
-// here).
-#define INTERP_NAME interp_run
-#define INTERP_HOOKED 0
-#include "vm/interp_loop.h"
+// Fast direct-threaded interpreter (interp_fast.h), and in a build with the
+// debugger interp_hooked (interp_loop.h), which calls the hook before each
+// instruction while ak_dbg_on is set. Each leaves for the other as the flag
+// changes: its frame resumes where it left (AK_RUN_PUSHED).
+#include "vm/interp_fast.h"
 #if AK_VM_DEBUGGER
 #define INTERP_NAME interp_hooked
 #define INTERP_HOOKED 1
@@ -368,7 +385,10 @@ static AK_ALWAYS_INLINE ak_frame *push_fast(ak_co *co, const ak_func *f, ak_clos
 
 int ak_vm_interp(ak_co *co, ak_val *out) {
 #if AK_VM_DEBUGGER
-	if (AK_UNLIKELY(atomic_load_explicit(&ak_dbg_on, memory_order_relaxed))) return interp_hooked(co, out);
+	if (AK_UNLIKELY(atomic_load_explicit(&ak_dbg_on, memory_order_relaxed))) {
+		fast_sync_frames(co);
+		return interp_hooked(co, out);
+	}
 #endif
 	return interp_run(co, out);
 }

@@ -35,6 +35,11 @@ static bool threw(ak_co *co, bool boundary, uint32_t callpc) {
 		if (boundary || co->nframes == 0) return false;
 		ak_frame *fr = &co->frames[co->nframes - 1];
 		if (fr->fn->resume) return true;
+		if (fr->ret_ip && fr->fn->tcode) {
+			size_t idx = (size_t)(fr->ret_ip - fr->fn->tcode);
+			if (idx > 0 && idx <= fr->fn->ntcode) callpc = fr->fn->tpc[idx - 1];
+			fr->ret_ip = NULL;
+		}
 		int64_t h = ak_vm_find_handler(fr->fn, callpc);
 		if (h >= 0) {
 			fr->pc = (uint32_t)h;

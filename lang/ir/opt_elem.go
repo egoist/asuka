@@ -113,7 +113,7 @@ func (o *optimizer) elemFields() {
 			continue
 		}
 		// e dead where the run stopped: after the put back, or at stop.
-		if !o.deadFrom(stop, e, b, liveOut[b]) {
+		if !o.deadFrom(stop, e, b, liveOut[b], live) {
 			continue
 		}
 		first := true
@@ -151,7 +151,7 @@ func contains(xs []int, x int) bool {
 // deadFrom reports whether register r is read before it's written from
 // instruction k on (to block b's end, then what's live out of it): false
 // when it is.
-func (o *optimizer) deadFrom(k, r, b int, out regset) bool {
+func (o *optimizer) deadFrom(k, r, b int, out regset, live []regset) bool {
 	code := o.f.Code
 	for ; k < o.blocks[b].end; k++ {
 		c := &code[k]
@@ -162,9 +162,11 @@ func (o *optimizer) deadFrom(k, r, b int, out regset) bool {
 			return true
 		}
 		if o.throwsHere(c) {
-			// What the handler (or the caller) reads, it reads as r is
-			// now: e's old value.
-			return false
+			// If a catch handler covers k and reads r, r's value before the
+			// throw matters; otherwise unwinding releases r without reading it.
+			if h := o.handlerOf[k]; h >= 0 && live[o.blockOf[h]].has(r) {
+				return false
+			}
 		}
 	}
 	return !out.has(r)

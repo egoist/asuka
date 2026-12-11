@@ -456,7 +456,8 @@ __attribute__((noinline, unused)) static void ak_op_setidx_packed(ak_arr *arr, i
 static inline bool ak_op_idx(ak_val *R, uint16_t a, const ak_arr *arr, int64_t i) {
 	if (AK_UNLIKELY((uint64_t)i >= (uint64_t)arr->len)) return ak_op_range(arr, i);
 	if (AK_UNLIKELY(arr->elem != AK_E_VAL)) {
-		ak_op_idx_packed(R, a, arr, i);
+		if (AK_LIKELY(arr->elem == AK_E_BOOL)) R[a].i = AK_BOOLS(arr)[i];
+		else ak_op_idx_packed(R, a, arr, i);
 		return true;
 	}
 	ak_val v = AK_VALS(arr)[i];
@@ -478,6 +479,8 @@ static inline bool ak_op_setidx(ak_val *R, uint16_t a, int64_t i, ak_val v) {
 		if (AK_LIKELY(arr->elem == AK_E_VAL)) {
 			if (k == AK_K_REF) ak_release(AK_VALS(arr)[i].p);
 			AK_VALS(arr)[i] = v;
+		} else if (AK_LIKELY(arr->elem == AK_E_BOOL)) {
+			AK_BOOLS(arr)[i] = v.i != 0;
 		} else {
 			ak_op_setidx_packed(arr, i, v);
 		}
@@ -774,14 +777,19 @@ static inline bool ak_op_apush(ak_co *co, const ak_func *f, ak_closure *clos, ak
 	uint32_t base = co->top;
 	ak_val *R = co->regs + base;
 	const uint8_t *k = f->kinds;
-	for (uint32_t i = 0; i < nargs; i++) {
+	uint32_t i = 0;
+	if ((f->fast_flags & AK_FF_BORROW0) && nargs) {
+		R[0] = args[0];
+		i = 1;
+	}
+	for (; i < nargs; i++) {
 		R[i] = args[i];
 		ak_retain_val(R[i], (ak_kind)k[i]);  // its pointer hidden from GCC (rt.h)
 	}
-	for (uint32_t i = nargs; i < f->nregs; i++) R[i] = (ak_val){0};
+	for (uint32_t j = nargs; j < f->nregs; j++) R[j] = (ak_val){0};
 	co->top = base + f->nregs;
 	if (clos) ak_retain(clos);
-	co->frames[co->nframes++] = (ak_frame){.fn = f, .clos = clos, .callpc = callpc, .base = base, .udepth = co->nuntracks, .dst = dst};
+	co->frames[co->nframes++] = (ak_frame){.fn = f, .clos = clos, .ret_ip = NULL, .callpc = callpc, .base = base, .udepth = co->nuntracks, .dst = dst};
 	return true;
 }
 

@@ -441,6 +441,7 @@ ak_module *ak_module_load(const uint8_t *p, size_t n, char *err, size_t errcap) 
 	for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ull;
 	m->hash = h;
 #endif
+	ak_vm_prepare_module(m);
 	return m;
 }
 
@@ -480,6 +481,7 @@ static void module_free(void *ctx) {
 		ak_free(m->gkinds);
 	}
 	ak_frozen_free(&m->frozen);
+	ak_vm_free_tcode(m);
 	for (uint32_t i = 0; i < m->nfuncs; i++) {
 		ak_func *f = &m->funcs[i];
 		ak_vm_dbg_forget(f);
@@ -647,6 +649,13 @@ ak_module *ak_module_extend(ak_module *b, const uint8_t *p, size_t n, char *err,
 		m->funcs[i] = b->funcs[i];
 		m->funcs[i].mod = m;
 		m->funcs[i].dbg = NULL;
+		m->funcs[i].tcode = NULL;
+		m->funcs[i].ntcode = 0;
+		m->funcs[i].tpc = NULL;
+		m->funcs[i].pc_to_tins = NULL;
+		m->funcs[i].orefs = NULL;
+		m->funcs[i].norefs = 0;
+		m->funcs[i].fast_flags = 0;
 	}
 	read_funcs(m, l, nfuncs, m->nfuncs);
 
@@ -692,6 +701,7 @@ ak_module *ak_module_extend(ak_module *b, const uint8_t *p, size_t n, char *err,
 		ak_module_release(m);
 		return NULL;
 	}
+	ak_vm_prepare_module(m);
 	return m;
 }
 #endif
@@ -755,6 +765,7 @@ void ak_module_attach(ak_module *m, ak_val (*const *bodies)(ak_val *args, ak_clo
 		m->funcs[i].resume = resumes[i];
 	}
 	compiled = m;
+	ak_vm_prepare_module(m);
 }
 
 ak_module *ak_vm_running_module(void) {
