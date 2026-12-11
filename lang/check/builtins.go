@@ -771,17 +771,14 @@ func (c *Checker) builderExpr(x syntax.Expr) { c.builderExprAfter(x, nil) }
 // does (mount's stores, made in its builder before its view).
 func (c *Checker) builderExprAfter(x syntax.Expr, before func()) {
 	saved := c.ctx
-	savedView := c.view
 	c.enter(CtxBuilder, x, "builder")
 	if before != nil {
 		before()
 	}
-	c.view = true
 	t := c.expr(x, View)
 	if !IsInvalid(t) && t != View {
 		c.errorf(x, diag.NotAView, "this is %s, not a view", aType(t))
 	}
-	c.view = savedView
 	c.leave(saved)
 }
 

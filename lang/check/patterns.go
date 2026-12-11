@@ -40,7 +40,7 @@ func (c *Checker) patternStruct(p *syntax.CasePat) *TypeName {
 // structPattern checks P(x: 0, y) against values of type t: each
 // argument names a field (y alone is y: y, a binding of it), and the
 // fields it doesn't name match anything.
-func (c *Checker) structPattern(p *syntax.CasePat, tn *TypeName, t Type) {
+func (c *Checker) structPattern(p *syntax.CasePat, tn *TypeName, t Type, kind VarKind) {
 	n, ok := Unopt(t).(*Named)
 	if !ok || n.Obj != tn {
 		// Of an interface's value, or a type parameter's: a type test.
@@ -52,14 +52,10 @@ func (c *Checker) structPattern(p *syntax.CasePat, tn *TypeName, t Type) {
 		}
 		if n == nil {
 			for _, a := range p.Args {
-				c.pattern(a, Invalid, LocalVar)
+				c.pattern(a, Invalid, kind)
 			}
 			return
 		}
-	}
-	kind := LocalVar
-	if c.view {
-		kind = ViewMemo
 	}
 	s := n.Subst()
 	fields := make([]*Field, len(p.Args))

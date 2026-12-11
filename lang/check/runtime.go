@@ -235,14 +235,11 @@ func (c *Checker) bodyCalls(items []syntax.Item) []syntax.Item {
 	for _, it := range items {
 		if c.bodyCall(it) {
 			c.info.BodyCalls[it] = true
-			savedView := c.view
-			c.view = false
 			if s, ok := it.(*syntax.SlotItem); ok {
 				c.expr(c.info.SlotCalls[s], nil)
 			} else {
 				c.expr(it.(*syntax.ExprStmt).X, nil)
 			}
-			c.view = savedView
 			continue
 		}
 		rest = append(rest, it)
@@ -263,8 +260,8 @@ func (c *Checker) appEvent(h *syntax.OnHandler) {
 	saved := c.ctx
 	ctx := c.enter(CtxHandler, h, "app.on "+h.Name.Name)
 	ctx.Async, ctx.Throws = true, true
-	savedView, savedLoops := c.view, c.loops
-	c.view, c.loops = false, 0
+	savedLoops := c.loops
+	c.loops = 0
 	c.openScope()
 	if ev == nil {
 		c.errorf(h.Name, diag.UnknownEvent, "the app has no event %s (its events: openURL, files, share, quit, secondInstance, foreground, background)", h.Name.Name)
@@ -290,6 +287,6 @@ func (c *Checker) appEvent(h *syntax.OnHandler) {
 	}
 	c.stmts(h.Body.Items)
 	c.closeScope()
-	c.view, c.loops = savedView, savedLoops
+	c.loops = savedLoops
 	c.leave(saved)
 }

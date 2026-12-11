@@ -1977,8 +1977,8 @@ func (c *Checker) lambda(e *syntax.LambdaExpr, want Type) Type {
 	loose := c.loose
 	c.loose = nil
 	saved := c.ctx
-	savedTry, savedAwait, savedHandled, savedLoops, savedView := c.inTry, c.inAwait, c.handled, c.loops, c.view
-	c.inTry, c.inAwait, c.handled, c.loops, c.view = 0, 0, 0, 0, false
+	savedTry, savedAwait, savedHandled, savedLoops := c.inTry, c.inAwait, c.handled, c.loops
+	c.inTry, c.inAwait, c.handled, c.loops = 0, 0, 0, 0
 	ctx := c.enter(CtxLambda, e, "closure")
 	ft := &FuncType{Result: Void}
 	if wf != nil && len(wf.Params) != len(e.Params) {
@@ -2087,7 +2087,7 @@ func (c *Checker) lambda(e *syntax.LambdaExpr, want Type) Type {
 	}
 	c.lambdaThrew[e] = ctx.threw
 	c.leave(saved)
-	c.inTry, c.inAwait, c.handled, c.loops, c.view = savedTry, savedAwait, savedHandled, savedLoops, savedView
+	c.inTry, c.inAwait, c.handled, c.loops = savedTry, savedAwait, savedHandled, savedLoops
 	return ft
 }
 
@@ -2116,8 +2116,8 @@ func (c *Checker) closuresThrow(args []syntax.Expr, params []*Param) bool {
 
 func (c *Checker) spawn(e *syntax.SpawnExpr) Type {
 	saved := c.ctx
-	savedTry, savedAwait, savedHandled, savedLoops, savedView := c.inTry, c.inAwait, c.handled, c.loops, c.view
-	c.inTry, c.inAwait, c.handled, c.loops, c.view = 0, 0, 0, 0, false
+	savedTry, savedAwait, savedHandled, savedLoops := c.inTry, c.inAwait, c.handled, c.loops
+	c.inTry, c.inAwait, c.handled, c.loops = 0, 0, 0, 0
 	if w := c.workerOf(); w != nil {
 		c.errorf(e, diag.WorkerMisuse, "worker %s's fns already run on its own thread: do the work here, without spawn", w.name)
 	}
@@ -2144,7 +2144,7 @@ func (c *Checker) spawn(e *syntax.SpawnExpr) Type {
 	}
 	ctx.Result = res
 	c.leave(saved)
-	c.inTry, c.inAwait, c.handled, c.loops, c.view = savedTry, savedAwait, savedHandled, savedLoops, savedView
+	c.inTry, c.inAwait, c.handled, c.loops = savedTry, savedAwait, savedHandled, savedLoops
 	c.spawns = append(c.spawns, ctx)
 	return &Task{res}
 }

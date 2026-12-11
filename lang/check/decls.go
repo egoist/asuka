@@ -464,8 +464,8 @@ func (c *Checker) globalType(g *Global) Type {
 
 	savedScope, savedCtx, savedG, savedPkg, savedOf := c.scope, c.ctx, c.curGlobal, c.pkg, c.defaultOf
 	c.defaultOf = nil
-	savedTry, savedAwait, savedHandled, savedView := c.inTry, c.inAwait, c.handled, c.view
-	c.inTry, c.inAwait, c.handled, c.view = 0, 0, 0, false
+	savedTry, savedAwait, savedHandled := c.inTry, c.inAwait, c.handled
+	c.inTry, c.inAwait, c.handled = 0, 0, 0
 	c.pkg = g.Pkg
 	if g.Owner != nil {
 		c.scope = c.typeScope(g.Owner)
@@ -509,7 +509,7 @@ func (c *Checker) globalType(g *Global) Type {
 	g.Self = c.selfUsed(self, g.Value)
 	c.leave(nil)
 	c.scope, c.ctx, c.curGlobal, c.pkg, c.defaultOf = savedScope, savedCtx, savedG, savedPkg, savedOf
-	c.inTry, c.inAwait, c.handled, c.view = savedTry, savedAwait, savedHandled, savedView
+	c.inTry, c.inAwait, c.handled = savedTry, savedAwait, savedHandled
 	g.Type = t
 	return t
 }
@@ -624,8 +624,8 @@ func (c *Checker) funcBody(f *Function) {
 		return
 	}
 	savedScope, savedCtx := c.scope, c.ctx
-	savedTry, savedAwait, savedHandled, savedLoops, savedView := c.inTry, c.inAwait, c.handled, c.loops, c.view
-	c.inTry, c.inAwait, c.handled, c.loops, c.view = 0, 0, 0, 0, false
+	savedTry, savedAwait, savedHandled, savedLoops := c.inTry, c.inAwait, c.handled, c.loops
+	c.inTry, c.inAwait, c.handled, c.loops = 0, 0, 0, 0
 	if f.Recv != nil {
 		c.scope = c.typeScope(f.Recv)
 		if f.Recv.Comp != nil && f.Recv.Comp.Ctx != nil {
@@ -739,7 +739,7 @@ func (c *Checker) funcBody(f *Function) {
 	}
 	c.leave(nil)
 	c.scope, c.ctx = savedScope, savedCtx
-	c.inTry, c.inAwait, c.handled, c.loops, c.view = savedTry, savedAwait, savedHandled, savedLoops, savedView
+	c.inTry, c.inAwait, c.handled, c.loops = savedTry, savedAwait, savedHandled, savedLoops
 }
 
 // testBody checks a test block: async, its errors fail it.
