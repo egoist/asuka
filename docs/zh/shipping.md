@@ -161,7 +161,7 @@ ASUKA_KEYSTORE_PASSWORD=... asuka build --target android
 
 （如果密钥的密码与 keystore 的不同，还要设置 `ASUKA_KEY_PASSWORD`；在 CI 中，可以用 `ASUKA_KEYSTORE` 和 `ASUKA_KEY_ALIAS` 指定 keystore 和别名。）这会生成一个用于 Google Play 的 `.aab`，支持 64 位和 32 位 ARM 手机以及 x86_64（Android 模拟器、Chromebook），要求 Android 7 及以上。其中是为每个架构编译好的应用。Play 会根据它为每台手机生成只包含该机架构的 APK。使用了 `platform/sqlite` 的应用，每个架构下的应用里都编译进了 SQLite。`asuka publish --target android` 会构建并上传到 Google Play（见[发布到应用商店](#发布到应用商店)）。
 
-加上 `--apk` 则会生成一个已签名、包含所有架构的发布版 `.apk`，可以直接安装（`adb install dist/<Name>.apk`）：适合测试发布构建，或者不经应用商店分发应用。
+加上 `--apk` 则会生成一个已签名、包含所有架构的发布版 `.apk`，可以直接安装（`adb install dist/<Name>.apk`）：适合测试发布构建，或者不经应用商店分发应用。再配合 `--abi`（以逗号分隔指定 `arm64-v8a`、`armeabi-v7a`、`x86_64`，例如 `--abi arm64-v8a`），可以只编译并打包指定的 ABI，加快本地安装或直接构建单架构 APK。
 
 **电视**：在 `asuka.toml` 的 `[tv]` 中设置 `android = true` 后，Android 构建同时也是 Android TV 应用，手机和电视共用同一个 `.aab`。`asuka build --target tvos` 会生成 Apple TV 应用：一个用 tvOS 描述文件签名的 `.ipa`，位于 `dist/tvos`；`asuka publish --target tvos` 则负责上传它（见[发布到应用商店](#发布到应用商店)）。见[电视](tv.md)。
 

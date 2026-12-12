@@ -335,7 +335,10 @@ architecture. `asuka publish --target android` makes it and uploads it to Google
 
 `--apk` makes a signed release `.apk` with every architecture instead,
 to install directly (`adb install dist/<Name>.apk`): for testing a
-release build, or for an app given out other than through a store.
+release build, or for an app given out other than through a store. Add
+`--abi` (a comma-separated list of `arm64-v8a`, `armeabi-v7a`, `x86_64`,
+as `--abi arm64-v8a`) to compile and package only those ABIs, for faster
+local installs or per-ABI APKs.
 
 **TVs**: with `asuka.toml`'s `[tv]` `android = true` the Android build is
 an Android TV app too, the same `.aab` for phones and TVs. `asuka build

@@ -331,6 +331,11 @@ func (c Compiler) CompileCached(srcs, flags []string) ([]Object, error) {
 	return c.compileCached(srcs, flags, nil)
 }
 
+// compileSem bounds concurrent C compiler invocations across the process,
+// so parallel multi-target builds (such as Android's ABIs) don't spawn
+// more compilers than CPUs.
+var compileSem = make(chan struct{}, max(1, runtime.NumCPU()))
+
 // compileCached is CompileCached, its progress drawn under task (each
 // source a step of it, each one compiled a task of its own while it
 // is), or, with none, under a task of its own.
@@ -344,7 +349,6 @@ func (c Compiler) compileCached(srcs, flags []string, task *progress.Node) ([]Ob
 	objs := make([]Object, len(cs))
 	errs := make([]error, len(cs))
 	deps := make([][][2]string, len(cs))
-	sem := make(chan struct{}, runtime.NumCPU())
 	var wg sync.WaitGroup
 	id := c.Identity()
 	h := &hashes{m: map[string]hashResult{}}
@@ -366,8 +370,8 @@ func (c Compiler) compileCached(srcs, flags []string, task *progress.Node) ([]Ob
 		wg.Add(1)
 		go func(i int, src string) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			compileSem <- struct{}{}
+			defer func() { <-compileSem }()
 			objs[i], deps[i], errs[i] = c.object(id, src, flags, h, task)
 			task.Add(1)
 		}(i, src)

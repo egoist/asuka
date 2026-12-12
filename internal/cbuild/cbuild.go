@@ -207,7 +207,6 @@ func (c Compiler) compile(srcs []string, out string, flags []string) ([]string, 
 	}
 	objs := make([]string, len(srcs))
 	errs := make([]error, len(srcs))
-	sem := make(chan struct{}, runtime.NumCPU())
 	var wg sync.WaitGroup
 	for i, src := range srcs {
 		name := strings.NewReplacer("/", "_", "\\", "_", ":", "_").Replace(src)
@@ -215,8 +214,8 @@ func (c Compiler) compile(srcs []string, out string, flags []string) ([]string, 
 		wg.Add(1)
 		go func(i int, src string) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			compileSem <- struct{}{}
+			defer func() { <-compileSem }()
 			if _, err := os.Stat(objs[i]); err == nil {
 				return
 			}

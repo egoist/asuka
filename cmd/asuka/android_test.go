@@ -3,11 +3,15 @@ package main
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/asuka/internal/androidsdk"
@@ -156,5 +160,151 @@ func TestAARManifest(t *testing.T) {
 		} else if err != nil {
 			t.Fatalf("the manifest isn't XML: %v", err)
 		}
+	}
+}
+
+func TestAndroidABIs(t *testing.T) {
+	namesOf := func(abis []androidABI) []string {
+		out := make([]string, len(abis))
+		for i, a := range abis {
+			out[i] = a.abi
+		}
+		return out
+	}
+	// None given: all ABIs, in canonical order.
+	got, err := androidABIsFor(nil)
+	if err != nil || !slices.Equal(namesOf(got), []string{"arm64-v8a", "armeabi-v7a", "x86_64"}) {
+		t.Fatalf("default: %v %v", got, err)
+	}
+	// Single ABI.
+	got, err = androidABIsFor([]string{"arm64-v8a"})
+	if err != nil || !slices.Equal(namesOf(got), []string{"arm64-v8a"}) {
+		t.Fatalf("single: %v %v", got, err)
+	}
+	// Duplicates dropped, canonical order kept.
+	got, err = androidABIsFor([]string{"x86_64", "arm64-v8a", "x86_64"})
+	if err != nil || !slices.Equal(namesOf(got), []string{"arm64-v8a", "x86_64"}) {
+		t.Fatalf("dedup: %v %v", got, err)
+	}
+	// Unknown ABI rejected.
+	if _, err := androidABIsFor([]string{"arm64"}); err == nil || !strings.Contains(err.Error(), "arm64-v8a") {
+		t.Fatalf("unknown: %v", err)
+	}
+
+	// Flag parsing: comma-separated and repeated.
+	var o buildOptions
+	fs := buildFlags(&o)
+	if err := fs.parse([]string{"-t", "android", "--apk", "--abi", "x86_64, arm64-v8a", "--abi=armeabi-v7a"}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(o.abis, []string{"x86_64", "arm64-v8a", "armeabi-v7a"}) {
+		t.Errorf("--abi parsed: %v", o.abis)
+	}
+	for _, bad := range [][]string{
+		{"--abi", ""},
+		{"--abi", ","},
+		{"--abi", "mips"},
+		{"--abi", "arm64-v8a,bogus"},
+	} {
+		var bo buildOptions
+		if err := buildFlags(&bo).parse(bad); err == nil {
+			t.Errorf("%q: expected error", bad)
+		}
+	}
+
+	// cmdBuild rejects --abi without --apk or on non-Android targets.
+	dir := t.TempDir()
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-t", "android", "--abi", "arm64-v8a", dir}, "--abi goes with --apk"},
+		{[]string{"-t", "android", "--apk", "--aar", "--abi", "arm64-v8a", dir}, "--abi goes with --apk"},
+		{[]string{"-t", "android", "--apk", "--update", "--abi", "arm64-v8a", dir}, "--abi goes with --apk"},
+		{[]string{"-t", "wearos", "--abi", "arm64-v8a", dir}, "--abi goes with --apk"},
+		{[]string{"-t", "ios", "--abi", "arm64-v8a", dir}, "--abi is for --target android or wearos with --apk"},
+		{[]string{"-t", "linux", "--abi", "arm64-v8a", dir}, "--abi is for --target android or wearos with --apk"},
+	} {
+		if err := cmdBuild(c.args); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("cmdBuild(%q): %v, want %q", c.args, err, c.want)
+		}
+	}
+
+	// Direct buildAndroid rejects --abi without --apk.
+	if err := buildAndroid(&asukaApp{cfg: &appConfig{}}, &buildOptions{abis: []string{"arm64-v8a"}}); err == nil || !strings.Contains(err.Error(), "--abi goes with --apk") {
+		t.Errorf("buildAndroid without --apk: %v", err)
+	}
+
+	// Gradle app build script reads asukaAbis and filters ABIs.
+	gradle, err := androidHost.Files.ReadFile("app/build.gradle.kts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gradle), `prop("asukaAbis")`) || !strings.Contains(string(gradle), "abiFilters") {
+		t.Error("app/build.gradle.kts lacks asukaAbis abiFilters")
+	}
+}
+
+func TestBuildAndroidABIsParallel(t *testing.T) {
+	// Single ABI runs once without concurrency overhead.
+	var got []string
+	if err := buildAndroidABIs(androidABIs[:1], func(a androidABI) error {
+		got = append(got, a.abi)
+		return nil
+	}); err != nil || !slices.Equal(got, []string{"arm64-v8a"}) {
+		t.Fatalf("single: %v %v", got, err)
+	}
+
+	// Multiple ABIs run concurrently (up to min(len, NumCPU)): every
+	// worker waits until the expected concurrent wave has started.
+	wantWave := min(len(androidABIs), max(1, runtime.NumCPU()))
+	var active, peak atomic.Int32
+	ready := make(chan struct{})
+	var closeOnce sync.Once
+	var mu sync.Mutex
+	var built []string
+	err := buildAndroidABIs(androidABIs, func(a androidABI) error {
+		n := active.Add(1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		if int(n) >= wantWave {
+			closeOnce.Do(func() { close(ready) })
+		}
+		<-ready
+		active.Add(-1)
+		mu.Lock()
+		built = append(built, a.abi)
+		mu.Unlock()
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int(peak.Load()) < wantWave {
+		t.Errorf("peak concurrency %d, want at least %d", peak.Load(), wantWave)
+	}
+	slices.Sort(built)
+	if !slices.Equal(built, []string{"arm64-v8a", "armeabi-v7a", "x86_64"}) {
+		t.Errorf("built: %v", built)
+	}
+
+	// Errors are returned in canonical abis order.
+	errArm := errors.New("arm failed")
+	errX64 := errors.New("x64 failed")
+	err = buildAndroidABIs(androidABIs, func(a androidABI) error {
+		switch a.abi {
+		case "armeabi-v7a":
+			return errArm
+		case "x86_64":
+			return errX64
+		}
+		return nil
+	})
+	if !errors.Is(err, errArm) || !strings.Contains(err.Error(), "armeabi-v7a") {
+		t.Errorf("error ordering: %v, want armeabi-v7a: %v", err, errArm)
 	}
 }

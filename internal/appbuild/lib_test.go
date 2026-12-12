@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 
 	"github.com/egoist/asuka/internal/appbuild"
@@ -216,5 +217,37 @@ func TestStaticLibKeepsTheApp(t *testing.T) {
 	}
 	if err := exec.Command(exe).Run(); err != nil {
 		t.Fatalf("the linked program has no app: %v", err)
+	}
+}
+
+// LibWithApp builds a shared library from a pre-generated AppC concurrently
+// without data races.
+func TestLibWithAppParallel(t *testing.T) {
+	host := cbuild.Host()
+	if _, err := cbuild.ForTarget(host); err != nil {
+		t.Skip(err)
+	}
+	mod := appbuild.StripTests(apptest.Counter("Count: "))
+	appC, err := appbuild.AppC(mod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	const n = 3
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			out := filepath.Join(dir, string(rune('a'+i)), "libasuka.so")
+			errs[i] = appbuild.LibWithApp(host, cbuild.Shared, mod, appC, nil, out)
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("worker %d: %v", i, err)
+		}
 	}
 }

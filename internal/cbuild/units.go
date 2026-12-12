@@ -349,7 +349,7 @@ func (tc *Toolchain) link(objs []string, as []archiveRef, ld []string, out strin
 	}
 	defer os.RemoveAll(dir) // with lld's PDB beside a Windows executable, which nothing reads
 	tmp := filepath.Join(dir, filepath.Base(out))
-	defer progress.Start("linking "+filepath.Base(out), 0).End()
+	defer progress.Start(fmt.Sprintf("linking %s (%s)", filepath.Base(out), tc.Target), 0).End()
 	if err := tc.CC.Link(args, tmp, append(append([]string{}, ld...), tc.reproLink()...)); err != nil {
 		return err
 	}

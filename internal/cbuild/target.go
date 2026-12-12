@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/asuka/internal/androidsdk"
 	"github.com/egoist/asuka/internal/ccache"
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // Target is what the core is built for.
@@ -294,11 +295,15 @@ func (tc *Toolchain) LibWith(core string, kind LibKind, o LibOptions, out string
 		return err
 	}
 	objs := Paths(link)
-	more, err := tc.CC.CompileCached(o.Extra, append(append([]string{}, flags...), AppFlags(tc.CC, tc.Target)...))
-	if err != nil {
-		return err
+	if len(o.Extra) > 0 {
+		task := progress.Start(fmt.Sprintf("compiling app (%s)", tc.Target), int64(len(o.Extra)))
+		more, err := tc.CC.compileCached(o.Extra, append(append([]string{}, flags...), AppFlags(tc.CC, tc.Target)...), task)
+		task.End()
+		if err != nil {
+			return err
+		}
+		objs = append(objs, Paths(more)...)
 	}
-	objs = append(objs, Paths(more)...)
 	if ffi.glue() {
 		glue, err := tc.CC.CompileCached([]string{ffi.Glue}, flags)
 		if err != nil {
