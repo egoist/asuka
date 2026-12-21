@@ -918,7 +918,7 @@ static ak_struct *gesture_of(const ak_gesture *g) {
 	s->f[0].i = g->state;
 	float fs[8] = {g->x, g->y, g->translation_x, g->translation_y, g->velocity_x, g->velocity_y, g->scale, g->rotation};
 	for (int i = 0; i < 8; i++) s->f[1 + i].f = fs[i];
-	s->f[9].i = g->button;
+	s->f[9].i = g->button <= AK_POINTER_BUTTON_MIDDLE ? g->button : AK_POINTER_BUTTON_PRIMARY;
 	return s;
 }
 
