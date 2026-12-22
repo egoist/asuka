@@ -221,7 +221,8 @@ has the rest of it.
 
 - [Your own look](custom-ui.md): one design on every platform, with
   `std/base`'s components.
-- [Development](development.md): the dev loop, devices, logs.
+- [Development](development.md): the dev loop, devices, logs, and
+  [editors](development.md#editors) (VS Code, Zed, `asuka lsp`).
 - [Testing](testing.md): `test` blocks and `asuka test`.
 - [Shipping](shipping.md): builds for the App Store, Google Play, the
   Mac, Windows, Linux and the web.

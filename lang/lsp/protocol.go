@@ -213,7 +213,13 @@ type Diagnostic struct {
 	CodeDescription *CodeDescription `json:"codeDescription,omitempty"`
 	Source          string           `json:"source"`
 	Message         string           `json:"message"`
+	Tags            []int            `json:"tags,omitempty"` // 1 unnecessary, 2 deprecated
 }
+
+const (
+	diagTagUnnecessary = 1
+	diagTagDeprecated  = 2
+)
 
 type CodeDescription struct {
 	Href string `json:"href"`

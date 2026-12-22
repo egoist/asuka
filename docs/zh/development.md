@@ -294,7 +294,7 @@ app.asuka:14:9: error[write-in-binding]: can't assign to count here
 
 ## 编辑器
 
-`asuka lsp` 是 Asuka 的语言服务器，为 `.asuka` 文件提供：输入时的诊断、补全、带 `///` 文档的悬停提示（悬停在 import 上时，还会显示这个包是纯包还是平台包，以及原因）、跳转到定义、查找引用、重命名、格式化（与 `asuka fmt` 相同）、符号、签名帮助和语义高亮。它会带着你尚未保存的修改检查正在编辑的包，以及导入它的包。
+`asuka lsp` 是 Asuka 的语言服务器，为 `.asuka` 文件提供：输入时的诊断、快速修复（补全缺少的 import、添加 `try`/`await`、`async`/`throws`、`let` 改为 `var`、`mut fn`、补全缺失的 `match` 分支、拼写和常见语法习惯修正）、补全、带 `///` 文档的悬停提示（悬停在 import 上时，还会显示这个包是纯包还是平台包，以及原因）、跳转到定义、查找引用、重命名、格式化（与 `asuka fmt` 相同）、符号、签名帮助和语义高亮。它会带着你尚未保存的修改检查正在编辑的包，以及导入它的包。
 
 VS Code 的扩展在 `editors/vscode` 中：它为这门语言加上语法高亮，运行 `asuka lsp`（使用 `PATH` 中的 `asuka`，或 `asuka.server.path` 指定的那个），能显示预览，还能调试 `asuka dev` 运行的应用（见[调试器](#调试器)）。
 

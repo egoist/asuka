@@ -140,6 +140,6 @@ test "Add counts" {
 ## 次のステップ
 
 - [独自の見た目](custom-ui.md)：`std/base` のコンポーネントで、どのプラットフォームでも同じデザインにする。
-- [開発](development.md)：開発ループ、デバイス、ログ。
+- [開発](development.md)：開発ループ、デバイス、ログ、[エディター対応](development.md#エディター)（VS Code、Zed、`asuka lsp`）。
 - [テスト](testing.md)：`test` ブロックと `asuka test`。
 - [配布](shipping.md)：App Store、Google Play、Mac、Windows、Linux、Web 向けのビルド。

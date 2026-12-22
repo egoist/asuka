@@ -624,12 +624,14 @@ says a panic's code.
 
 ## Editors
 
-`asuka lsp` is Asuka's language server: diagnostics as you type,
-completion, hover with `///` docs (on an import, whether the package
-is pure or a platform package, and why), go to definition, references,
-rename, formatting (`asuka fmt`'s), symbols, signature help and
-semantic highlighting for `.asuka` files. It checks the package being
-edited with your unsaved changes, and the packages that import it.
+`asuka lsp` is Asuka's language server: diagnostics as you type, quick
+fixes (missing imports, `try`/`await`, `async`/`throws`, `let` to `var`,
+`mut fn`, missing `match` cases, typos and syntax habits), completion,
+hover with `///` docs (on an import, whether the package is pure or a
+platform package, and why), go to definition, references, rename,
+formatting (`asuka fmt`'s), symbols, signature help and semantic
+highlighting for `.asuka` files. It checks the package being edited
+with your unsaved changes, and the packages that import it.
 
 For VS Code, the extension is in `editors/vscode`: it adds the
 language's highlighting, runs `asuka lsp` (the `asuka` on your `PATH`
