@@ -140,6 +140,6 @@ test "Add counts" {
 ## 下一步
 
 - [自定义外观](custom-ui.md)：用 `std/base` 的组件，在所有平台上使用同一套设计。
-- [开发](development.md)：开发循环、设备、日志。
+- [开发](development.md)：开发循环、设备、日志，以及[编辑器支持](development.md#编辑器)（VS Code、Zed、`asuka lsp`）。
 - [测试](testing.md)：`test` 块和 `asuka test`。
 - [发布](shipping.md)：为 App Store、Google Play、Mac、Windows、Linux 和 Web 构建应用。

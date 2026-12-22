@@ -1156,15 +1156,24 @@ func (c *completer) labels(call *syntax.CallExpr) {
 // ---------------------------------------------------------------------
 // import paths
 
-func (c *completer) imports(typed string) {
-	fc := c.fc
-	start := c.off - len(typed)
-	rg := fc.m.rng(start, c.off)
+type importCandidate struct {
+	path   string
+	detail string
+	kind   int
+}
+
+// importablePackages lists the packages a file in dir may import: the
+// standard library, the platform SDK, sibling directories with .asuka
+// files, and the project's declared dependencies.
+func importablePackages(dir string) []importCandidate {
+	var out []importCandidate
+	seen := map[string]bool{}
 	add := func(path, detail string, kind int) {
-		if !strings.HasPrefix(path, typed) && !strings.Contains(path, typed) {
+		if seen[path] {
 			return
 		}
-		c.add(CompletionItem{Label: path, Kind: kind, Detail: detail, TextEdit: &TextEdit{Range: rg, NewText: path}, FilterText: path}, prioMember)
+		seen[path] = true
+		out = append(out, importCandidate{path: path, detail: detail, kind: kind})
 	}
 	// The standard library and the platform SDK.
 	for _, p := range []string{"std/embed", "std/json", "std/math"} {
@@ -1185,7 +1194,6 @@ func (c *completer) imports(typed string) {
 		}
 	}
 	// Packages beside this one.
-	dir := filepath.Dir(fc.path)
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
 			if e.IsDir() && !strings.HasPrefix(e.Name(), ".") && hasAsuka(filepath.Join(dir, e.Name())) {
@@ -1196,10 +1204,28 @@ func (c *completer) imports(typed string) {
 	// The project's dependencies.
 	if root := projectRoot(dir); root != "" {
 		if m, err := pkgs.ReadManifest(root); err == nil {
+			deps := make([]string, 0, len(m.Dependencies))
 			for name := range m.Dependencies {
+				deps = append(deps, name)
+			}
+			sort.Strings(deps)
+			for _, name := range deps {
 				add(name, "dependency", kindModule)
 			}
 		}
+	}
+	return out
+}
+
+func (c *completer) imports(typed string) {
+	fc := c.fc
+	start := c.off - len(typed)
+	rg := fc.m.rng(start, c.off)
+	for _, pkg := range importablePackages(filepath.Dir(fc.path)) {
+		if !strings.HasPrefix(pkg.path, typed) && !strings.Contains(pkg.path, typed) {
+			continue
+		}
+		c.add(CompletionItem{Label: pkg.path, Kind: pkg.kind, Detail: pkg.detail, TextEdit: &TextEdit{Range: rg, NewText: pkg.path}, FilterText: pkg.path}, prioMember)
 	}
 }
 

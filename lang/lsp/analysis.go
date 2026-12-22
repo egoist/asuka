@@ -582,5 +582,11 @@ func lspDiagnostic(m *mapper, d check.Diagnostic, severity int) Diagnostic {
 	if d.Code != "" {
 		out.CodeDescription = &CodeDescription{Href: diag.URL(d.Code)}
 	}
+	switch d.Code {
+	case diag.DeprecatedSyntax.Name:
+		out.Tags = []int{diagTagDeprecated}
+	case diag.UnusedCatalogEntry.Name:
+		out.Tags = []int{diagTagUnnecessary}
+	}
 	return out
 }
