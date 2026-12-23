@@ -591,28 +591,26 @@ static void toggle_finalize(ak_view *e) {
 static const ak_el_class cls_toggle = {.name = "Toggle", .kind = AK_KIND_TOGGLE, .flags = AK_ELF_MEASURED | AK_ELF_CACHE, .init = value_init,
                                        .set = toggle_set, .finalize = toggle_finalize, .event = toggle_event, .drop = value_drop};
 
+// set_bound sends a Slider's or a Stepper's bound that changed, then its
+// value again: most hosts' controls keep their value within the bounds they
+// have as they're given it.
+static void set_bound(ak_view *e, ak_prop bound, double f, ak_prop value) {
+	const value_state *s = e->impl;
+	ak_batch_set_float(e->r->batch, e->id, bound, f);
+	if (s->known) ak_batch_set_float(e->r->batch, e->id, value, s->reported.f);
+}
+
 static void range_set(ak_view *e, uint16_t key, ak_val v, const ak_val *prev) {
 	AK_UNUSED(prev);
-	ak_batch *b = e->r->batch;
+	if (!e->finalized) return;  // sent at finalize, the bounds before the value
 	switch (key) {
 	case AK_KEY_SLIDER_VALUE: controlled(e, AK_PROP_SLIDER_VALUE, AK_T_FLOAT, v); break;
 	case AK_KEY_STEPPER_VALUE: controlled(e, AK_PROP_STEPPER_VALUE, AK_T_FLOAT, v); break;
-	// The bounds go at finalize, then as they change.
-	case AK_KEY_SLIDER_MIN:
-		if (e->finalized) ak_batch_set_float(b, e->id, AK_PROP_SLIDER_MIN, v.f);
-		break;
-	case AK_KEY_SLIDER_MAX:
-		if (e->finalized) ak_batch_set_float(b, e->id, AK_PROP_SLIDER_MAX, v.f);
-		break;
-	case AK_KEY_STEPPER_MIN:
-		if (e->finalized) ak_batch_set_float(b, e->id, AK_PROP_STEPPER_MIN, v.f);
-		break;
-	case AK_KEY_STEPPER_MAX:
-		if (e->finalized) ak_batch_set_float(b, e->id, AK_PROP_STEPPER_MAX, v.f);
-		break;
-	case AK_KEY_STEPPER_STEP:
-		if (e->finalized) ak_batch_set_float(b, e->id, AK_PROP_STEPPER_STEP, v.f > 0 ? v.f : 1);
-		break;
+	case AK_KEY_SLIDER_MIN: set_bound(e, AK_PROP_SLIDER_MIN, v.f, AK_PROP_SLIDER_VALUE); break;
+	case AK_KEY_SLIDER_MAX: set_bound(e, AK_PROP_SLIDER_MAX, v.f, AK_PROP_SLIDER_VALUE); break;
+	case AK_KEY_STEPPER_MIN: set_bound(e, AK_PROP_STEPPER_MIN, v.f, AK_PROP_STEPPER_VALUE); break;
+	case AK_KEY_STEPPER_MAX: set_bound(e, AK_PROP_STEPPER_MAX, v.f, AK_PROP_STEPPER_VALUE); break;
+	case AK_KEY_STEPPER_STEP: ak_batch_set_float(e->r->batch, e->id, AK_PROP_STEPPER_STEP, v.f > 0 ? v.f : 1); break;
 	}
 }
 
@@ -625,7 +623,10 @@ static void slider_finalize(ak_view *e) {
 	ak_batch *b = e->r->batch;
 	ak_batch_set_float(b, e->id, AK_PROP_SLIDER_MIN, key_float(e, AK_KEY_SLIDER_MIN, 0));
 	ak_batch_set_float(b, e->id, AK_PROP_SLIDER_MAX, key_float(e, AK_KEY_SLIDER_MAX, 1));
-	if (key_set(e, AK_KEY_SLIDER_VALUE)) ak_view_listen(e, AK_EVENT_VALUE_CHANGED);
+	const ak_val *v = ak_style_get(e, AK_KEY_SLIDER_VALUE);
+	if (!v) return;
+	controlled(e, AK_PROP_SLIDER_VALUE, AK_T_FLOAT, *v);
+	ak_view_listen(e, AK_EVENT_VALUE_CHANGED);
 }
 
 static void stepper_finalize(ak_view *e) {
@@ -634,7 +635,10 @@ static void stepper_finalize(ak_view *e) {
 	ak_batch_set_float(b, e->id, AK_PROP_STEPPER_MIN, key_float(e, AK_KEY_STEPPER_MIN, 0));
 	ak_batch_set_float(b, e->id, AK_PROP_STEPPER_MAX, key_float(e, AK_KEY_STEPPER_MAX, 100));
 	ak_batch_set_float(b, e->id, AK_PROP_STEPPER_STEP, step > 0 ? step : 1);
-	if (key_set(e, AK_KEY_STEPPER_VALUE)) ak_view_listen(e, AK_EVENT_VALUE_CHANGED);
+	const ak_val *v = ak_style_get(e, AK_KEY_STEPPER_VALUE);
+	if (!v) return;
+	controlled(e, AK_PROP_STEPPER_VALUE, AK_T_FLOAT, *v);
+	ak_view_listen(e, AK_EVENT_VALUE_CHANGED);
 }
 
 static void range_event(ak_view *e, const ak_event *ev) {
