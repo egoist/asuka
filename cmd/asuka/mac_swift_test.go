@@ -104,16 +104,16 @@ id = "dev.asuka.vendored"
 
 [c.macos]
 libraries = ["z"]
-frameworks = ["IOKit"]
+frameworks = ["OpenCL"]
 
 [c.prebuilt]
 macos = "libanswer.a"
 `,
 		"app.asuka": `extern fn vendor_answer() -> Int32
 extern fn zlibVersion() -> CString
-extern fn IOMasterPort(bootstrap: UInt32, port: Pointer?) -> Int32
+extern fn clGetPlatformIDs(n: UInt32, ids: Pointer?, count: Pointer?) -> Int32
 
-app { Text("{vendor_answer()} {zlibVersion()} {IOMasterPort(0, none)}") }
+app { Text("{vendor_answer()} {zlibVersion()} {clGetPlatformIDs(0, none, none)}") }
 `,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, p), []byte(s), 0o644); err != nil {
@@ -146,7 +146,7 @@ app { Text("{vendor_answer()} {zlibVersion()} {IOMasterPort(0, none)}") }
 			t.Errorf("%s: %v", c.name, err)
 			continue
 		}
-		for _, lib := range []string{"/usr/lib/libz.1.dylib", "/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit"} {
+		for _, lib := range []string{"/usr/lib/libz.1.dylib", "/System/Library/Frameworks/OpenCL.framework/Versions/A/OpenCL"} {
 			if !macImports(exe, lib) {
 				t.Errorf("%s: the executable doesn't link %s", c.name, lib)
 			}
