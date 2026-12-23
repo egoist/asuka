@@ -534,7 +534,7 @@ fun AsukaRuntime.propFloat(id: Int, prop: Int, v: Double) {
             when (prop) {
                 AsukaProp.Slider.MIN -> { s.valueFrom = f; if (s.value < f) s.value = f }
                 AsukaProp.Slider.MAX -> { if (s.value > f) s.value = f; s.valueTo = f }
-                AsukaProp.Slider.VALUE -> s.value = f.coerceIn(s.valueFrom, s.valueTo)
+                AsukaProp.Slider.VALUE -> s.value = f.coerceIn(s.valueFrom, maxOf(s.valueFrom, s.valueTo)) // the min can come over the old max
             }
         }
     }

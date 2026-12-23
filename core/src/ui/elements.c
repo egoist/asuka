@@ -592,7 +592,7 @@ static const ak_el_class cls_toggle = {.name = "Toggle", .kind = AK_KIND_TOGGLE,
                                        .set = toggle_set, .finalize = toggle_finalize, .event = toggle_event, .drop = value_drop};
 
 // set_bound sends a Slider's or a Stepper's bound that changed, then its
-// value again: most hosts' controls keep their value within the bounds they
+// value again: some hosts' controls keep their value within the bounds they
 // have as they're given it.
 static void set_bound(ak_view *e, ak_prop bound, double f, ak_prop value) {
 	const value_state *s = e->impl;
