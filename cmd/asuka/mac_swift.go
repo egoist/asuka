@@ -66,10 +66,20 @@ func (b *macBuild) executable(exe, arch string, m *bytecode.Module) error {
 	// without, both with the app's C (asuka.toml's [c], its externs').
 	lib := filepath.Join(dir, "libasuka.a")
 	target := cbuild.Target{OS: "darwin", Arch: arch}
+	c := b.app.c
+	if m != nil {
+		c = m.C
+	}
+	// A static library links nothing: the executable links what its C
+	// needs.
+	foreign, err := appbuild.Foreign(c, target)
+	if err != nil {
+		return err
+	}
 	if m != nil {
 		err = appbuild.Lib(target, cbuild.Static, m, lib)
 	} else {
-		err = appbuild.PlayerLib(target, cbuild.Static, b.app.c, lib)
+		err = appbuild.PlayerLib(target, cbuild.Static, c, lib)
 	}
 	if err != nil {
 		return err
@@ -102,6 +112,9 @@ func (b *macBuild) executable(exe, arch string, m *bytecode.Module) error {
 		args = append(args, "-Xlinker", "-dead_strip", "-Xlinker", "-S")
 	}
 	args = append(args, pkgs.linkFlags()...)
+	if foreign != nil {
+		args = append(args, foreign.Link...)
+	}
 	if err := b.run(b.work, nil, "xcrun", args...); err != nil {
 		return err
 	}
