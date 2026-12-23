@@ -170,6 +170,28 @@ func checkDMG(t *testing.T, dmg, app string) {
 	}
 }
 
+// --out is relative to the directory asuka runs in, whichever its tools do.
+func TestBuildMacRelativeOut(t *testing.T) {
+	needMacBuild(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	for p, s := range map[string]string{
+		"asuka.toml": "name = \"Relative\"\nid = \"dev.asuka.relative\"\n",
+		"app.asuka":  "app { Text(\"hello\") }\n",
+	} {
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cmdBuild([]string{"--target", "mac", "--out", "out"}); err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(dir, "out", "darwin-arm64", "Relative.app")
+	if out, err := exec.Command("codesign", "--verify", "--strict", bundle).CombinedOutput(); err != nil {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
 // A Mac app made of Asuka (the compiler's) that imports a standard
 // library package with native code: the package's Swift is built into
 // the app, and the host makes the package's objects there (not in Go):
