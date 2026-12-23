@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/egoist/asuka/internal/cbuild"
+	"github.com/egoist/asuka/lang/bytecode"
+	"github.com/egoist/asuka/lang/target"
 )
 
 // needMacBuild skips a test that builds a Mac app where it can't: not on
@@ -86,6 +88,69 @@ func TestMacSwift(t *testing.T) {
 	_, again, err := pb.host(runtime.GOARCH, nil)
 	if err != nil || again.forceLoad[0] != pkgs.forceLoad[0] {
 		t.Errorf("compiled again: %+v %v", again, err)
+	}
+}
+
+// A Mac app links what its C needs (asuka.toml's [c]): the system's
+// libraries and frameworks, and a vendor's static library ([c.prebuilt]),
+// in asuka dev's player and in a release.
+func TestMacCLibraries(t *testing.T) {
+	needMacBuild(t)
+	dir := t.TempDir()
+	for p, s := range map[string]string{
+		"answer.c": "int vendor_answer(void) { return 42; }\n",
+		"asuka.toml": `name = "vendored"
+id = "dev.asuka.vendored"
+
+[c.macos]
+libraries = ["z"]
+frameworks = ["IOKit"]
+
+[c.prebuilt]
+macos = "libanswer.a"
+`,
+		"app.asuka": `extern fn vendor_answer() -> Int32
+extern fn zlibVersion() -> CString
+extern fn IOMasterPort(bootstrap: UInt32, port: Pointer?) -> Int32
+
+app { Text("{vendor_answer()} {zlibVersion()} {IOMasterPort(0, none)}") }
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{
+		{"clang", "-target", macSwiftArch(runtime.GOARCH) + "-apple-macos" + macMin, "-c", "answer.c", "-o", "answer.o"},
+		{"ar", "rcs", "libanswer.a", "answer.o"},
+	} {
+		cmd := exec.Command("xcrun", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, out)
+		}
+	}
+	app := projectApp(t, dir, nil)
+	m, err := app.compile(target.MacOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		m    *bytecode.Module // nil: the player's
+	}{{"player", nil}, {"release", m}} {
+		tmp := t.TempDir()
+		exe := filepath.Join(tmp, "App")
+		b := &macBuild{app: app, work: filepath.Join(tmp, "work"), release: c.m != nil, run: macRunner(false)}
+		if err := b.executable(exe, runtime.GOARCH, c.m); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		for _, lib := range []string{"/usr/lib/libz.1.dylib", "/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit"} {
+			if !macImports(exe, lib) {
+				t.Errorf("%s: the executable doesn't link %s", c.name, lib)
+			}
+		}
 	}
 }
 
