@@ -143,10 +143,24 @@ func (o *buildOptions) setVersion(app *asukaApp) error {
 	return nil
 }
 
+// absOut makes --out absolute: the tools a build runs (codesign, ditto)
+// don't all work in the directory asuka does.
+func (o *buildOptions) absOut() error {
+	if o.out == "" {
+		return nil
+	}
+	var err error
+	o.out, err = filepath.Abs(o.out)
+	return err
+}
+
 func cmdBuild(args []string) error {
 	var o buildOptions
 	fs := buildFlags(&o)
 	if err := fs.parse(args); err != nil {
+		return err
+	}
+	if err := o.absOut(); err != nil {
 		return err
 	}
 	appbuild.Debug = false // a release: @debug is false

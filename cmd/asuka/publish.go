@@ -79,6 +79,9 @@ func cmdPublish(args []string) error {
 	if err := fs.parse(args); err != nil {
 		return err
 	}
+	if err := o.absOut(); err != nil {
+		return err
+	}
 	appbuild.Debug = false // a release: @debug is false
 	if err := useVariant(); err != nil {
 		return err
