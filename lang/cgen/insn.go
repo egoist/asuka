@@ -65,6 +65,14 @@ func (g *gen) moveOp(name string, in insn) bool {
 		}
 	case "MOVR":
 		if a[0] != a[1] {
+			if g.pl.borrow[g.k] {
+				g.w("%s v%d = %s;", g.setref(a[0], "NULL"), a[0], g.src(a[1]))
+				break
+			}
+			if g.pl.moveIn[g.k] {
+				g.w("{ void *n_ = %s; %s = NULL; void *o_ = %s; %s = n_; ak_release(o_); }", g.rp(a[1]), g.rp(a[1]), g.rp(a[0]), g.rp(a[0]))
+				break
+			}
 			retain := "ak_retain("
 			if g.stackCopy[g.k] {
 				// A copy of what may be a string in the frame (stackstr.go).
@@ -133,6 +141,10 @@ func (g *gen) intOp(name string, in insn, h string) bool {
 	case "WADDI", "WSUBI", "WMULI":
 		g.w("%s = (int64_t)((uint64_t)%s %s (uint64_t)%s);", g.ri(a[0]), g.ri(a[1]), bin[name], g.ri(a[2]))
 	case "DIVI", "MODI":
+		if g.pl.noZeroDiv[g.k] {
+			g.w("%s = %s %s %s;", g.ri(a[0]), g.ri(a[1]), map[string]string{"DIVI": "/", "MODI": "%"}[name], g.ri(a[2]))
+			break
+		}
 		g.w("if (AK_UNLIKELY(!ak_divi(&%s, %s, %s, %v))) %s", g.ri(a[0]), g.ri(a[1]), g.ri(a[2]), name == "MODI", g.fail(in, h))
 	case "NEGI":
 		g.w("if (AK_UNLIKELY(!ak_negi(&%s, %s))) %s", g.ri(a[0]), g.ri(a[1]), g.fail(in, h))
@@ -143,6 +155,14 @@ func (g *gen) intOp(name string, in insn, h string) bool {
 	case "BNOT":
 		g.w("%s = ~%s;", g.ri(a[0]), g.ri(a[1]))
 	case "SHL", "SHR":
+		if g.pl.noNegShift[g.k] {
+			if name == "SHR" {
+				g.w("%s = (uint64_t)%s >= 64 ? (%s < 0 ? -1 : 0) : %s >> %s;", g.ri(a[0]), g.ri(a[2]), g.ri(a[1]), g.ri(a[1]), g.ri(a[2]))
+			} else {
+				g.w("%s = (uint64_t)%s >= 64 ? 0 : (int64_t)((uint64_t)%s << %s);", g.ri(a[0]), g.ri(a[2]), g.ri(a[1]), g.ri(a[2]))
+			}
+			break
+		}
 		g.w("if (AK_UNLIKELY(!ak_shift(&%s, %s, %s, %v))) %s", g.ri(a[0]), g.ri(a[1]), g.ri(a[2]), name == "SHR", g.fail(in, h))
 	case "I2F":
 		g.w("%s = (double)%s;", g.rf(a[0]), g.ri(a[1]))
@@ -314,9 +334,9 @@ func (g *gen) jumpOp(name string, in insn) bool {
 	case "JF":
 		g.w("if (!%s) goto %s;", g.ri(a[0]), g.label(a[1]))
 	case "JNONE":
-		g.w("if (!%s) goto %s;", g.rp(a[0]), g.label(a[1]))
+		g.w("if (!%s) goto %s;", g.src(a[0]), g.label(a[1]))
 	case "JSOME":
-		g.w("if (%s) goto %s;", g.rp(a[0]), g.label(a[1]))
+		g.w("if (%s) goto %s;", g.src(a[0]), g.label(a[1]))
 	case "JLTI", "JLEI", "JEQI", "JNEI":
 		// The optimizer's fused comparisons and branches.
 		c := map[string]string{"JLTI": "<", "JLEI": "<=", "JEQI": "==", "JNEI": "!="}[name]
@@ -401,8 +421,7 @@ func (g *gen) callOp(f *bc.FuncDef, name string, in insn, h string) bool {
 			g.acall(f, in, h, fmt.Sprintf("ak_vm_method(%s, M->strings[%d])", g.rp(a[2]), a[1]), "NULL")
 			break
 		}
-		g.w("{ const ak_func *g_ = ak_vm_method(%s, M->strings[%d]); if (!g_) ak_panic(\"no method %%s\", M->strings[%d]->data); ak_ret v_; %s{ %s if (AK_LIKELY(g_->direct)) v_ = g_->direct(NULL, AK_CG_LIM, B_); else { v_.v = ak_vm_call(g_, B_, %d); v_.e = ak_cg_pending(&E_); } %s} if (AK_UNLIKELY(v_.e)) %s %s }",
-			g.rp(a[2]), a[1], a[1], g.sigCall("NULL", a[2], a[3]), g.block(a[2], a[3]), a[3], g.back(a[2], a[3]), g.fail(in, h), g.putKind(a[0], "v_.v", "g_->ret"))
+		g.callI(in, h)
 	case "CALLU":
 		g.w("{ %s ak_val v_ = ak_vm_call_untracked(%s, B_, %d); %s%s %s }", g.block(a[2], a[3]), g.rp(a[1]), a[3], g.back(a[2], a[3]), g.thrown(in, h), g.put(a[0], "v_", bc.KVoid))
 	case "RET":
@@ -471,7 +490,11 @@ func (g *gen) sigCall(clos string, b, n int) string {
 		}
 		sig |= cls << (2 * p)
 		ts = append(ts, strings.TrimSpace(ctype(k)))
-		args = append(args, g.r(b+p)+"."+member(k))
+		if k == bc.KRef {
+			args = append(args, g.src(b+p))
+		} else {
+			args = append(args, g.r(b+p)+"."+member(k))
+		}
 	}
 	// After the arguments, the closure and the stack limit (ops.h's
 	// AK_CG_LIM_T and AK_CG_LIM_A: none on arm64, where it's in x28).
@@ -484,6 +507,79 @@ func (g *gen) sigCall(clos string, b, n int) string {
 		return fmt.Sprintf("if (AK_LIKELY(c_->sig == %#xu)) v_ = ((ak_ret (*)(%s))((const ak_func *)c_->fn)->body)(%s); else ", sig, strings.Join(ts, ", "), strings.Join(args, ", "))
 	}
 	return fmt.Sprintf("if (AK_LIKELY(g_ && g_->sig == %#xu)) v_ = ((ak_ret (*)(%s))g_->body)(%s); else ", sig, strings.Join(ts, ", "), strings.Join(args, ", "))
+}
+
+// callI emits a non-async CALLI with speculative devirtualization (direct
+// static calls for 1..4 matching implementors in this module, enabling C
+// inlining) and a 2-slot lock-free inline cache fallback.
+func (g *gen) callI(in insn, h string) {
+	a := in.args
+	recv := g.src(a[2])
+	name := ""
+	if a[1] < len(g.m.Strings) {
+		name = g.m.Strings[a[1]]
+	}
+	impls := g.methodImpls[name]
+	var direct []methodImpl
+	if len(impls) >= 1 && len(impls) <= 4 && a[3] <= maxValueParams && !g.mutMethods[name] {
+		ok := true
+		for _, im := range impls {
+			if g.body[im.fn] != syncBody {
+				ok = false
+				break
+			}
+			callee := &g.m.Funcs[im.fn]
+			if callee.Flags&bc.FMut != 0 || int(callee.NParams) != a[3] {
+				ok = false
+				break
+			}
+			for p := 0; p < a[3]; p++ {
+				if member(callee.Kinds[p]) != member(g.f.Kinds[a[2]+p]) || (callee.Kinds[p] == bc.KRef) != (g.f.Kinds[a[2]+p] == bc.KRef) {
+					ok = false
+					break
+				}
+			}
+			if !ok {
+				break
+			}
+			if a[0] != bc.None && (member(callee.Ret) != member(g.f.Kinds[a[0]]) || (callee.Ret == bc.KRef) != g.isRef(a[0])) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			direct = impls
+		}
+	}
+	if len(direct) == 0 {
+		g.w("{ static ak_cg_ic ic_ = {0}; const ak_func *g_ = ak_cg_ic_lookup(&ic_, %s, M->strings[%d]); ak_ret v_; %s{ %s if (AK_LIKELY(g_->direct)) v_ = g_->direct(NULL, AK_CG_LIM, B_); else { v_.v = ak_vm_call(g_, B_, %d); v_.e = ak_cg_pending(&E_); } %s} if (AK_UNLIKELY(v_.e)) %s %s }",
+			recv, a[1], g.sigCall("NULL", a[2], a[3]), g.block(a[2], a[3]), a[3], g.back(a[2], a[3]), g.fail(in, h), g.putKind(a[0], "v_.v", "g_->ret"))
+		return
+	}
+	var s strings.Builder
+	s.WriteString("{ const ak_shape *sh_ = ak_cg_obj_shape(" + recv + "); ak_ret v_; ")
+	if a[0] == bc.None {
+		s.WriteString("ak_kind rk_ = AK_K_VOID; ")
+	}
+	for idx, im := range direct {
+		if idx == 0 {
+			fmt.Fprintf(&s, "if (sh_ == &M->shapes[%d].s) { ", im.shape)
+		} else {
+			fmt.Fprintf(&s, "else if (sh_ == &M->shapes[%d].s) { ", im.shape)
+		}
+		fmt.Fprintf(&s, "v_ = f%d_(%sNULL AK_CG_LIM_A); ", im.fn, g.directArgs(im.fn, a[2], a[3], ""))
+		if a[0] == bc.None {
+			fmt.Fprintf(&s, "rk_ = (ak_kind)%d; ", g.m.Funcs[im.fn].Ret)
+		}
+		s.WriteString("} ")
+	}
+	fmt.Fprintf(&s, "else { static ak_cg_ic ic_ = {0}; const ak_func *g_ = ak_cg_ic_lookup(&ic_, %s, M->strings[%d]); %s{ %s if (AK_LIKELY(g_->direct)) v_ = g_->direct(NULL, AK_CG_LIM, B_); else { v_.v = ak_vm_call(g_, B_, %d); v_.e = ak_cg_pending(&E_); } %s}",
+		recv, a[1], g.sigCall("NULL", a[2], a[3]), g.block(a[2], a[3]), a[3], g.back(a[2], a[3]))
+	if a[0] == bc.None {
+		s.WriteString(" rk_ = (ak_kind)g_->ret;")
+	}
+	fmt.Fprintf(&s, " } if (AK_UNLIKELY(v_.e)) %s %s }", g.fail(in, h), g.putKind(a[0], "v_.v", "rk_"))
+	g.w("%s", s.String())
 }
 
 func (g *gen) errorOp(f *bc.FuncDef, name string, in insn, h string) bool {
@@ -531,14 +627,21 @@ func (g *gen) closureOp(name string, in insn) bool {
 }
 
 // fill is C that puts n registers from b in vals (a C expression, an
-// ak_val array of a new object) as kinds says, retaining the references.
+// ak_val array of a new object) as kinds says, moving moved registers
+// and retaining the rest.
 func (g *gen) fill(vals string, b int, kinds []bc.Kind) string {
+	moved := g.pl.moveRegs[g.k]
 	var s strings.Builder
 	for i, k := range kinds {
+		r := b + i
 		if k == bc.KRef {
-			fmt.Fprintf(&s, " %s[%d].p = ak_retain(%s);", vals, i, g.rp(b+i))
+			if moved[r] {
+				fmt.Fprintf(&s, " %s[%d].p = %s; %s = NULL;", vals, i, g.rp(r), g.rp(r))
+			} else {
+				fmt.Fprintf(&s, " %s[%d].p = ak_retain(%s);", vals, i, g.rp(r))
+			}
 		} else {
-			fmt.Fprintf(&s, " %s[%d] = %s;", vals, i, g.r(b+i))
+			fmt.Fprintf(&s, " %s[%d] = %s;", vals, i, g.r(r))
 		}
 	}
 	return s.String()
@@ -555,7 +658,7 @@ func (g *gen) structOp(name string, in insn) bool {
 		for i, fd := range sh.Fields {
 			kinds[i] = fd.Kind
 		}
-		g.w("{ ak_struct *s_ = ak_struct_new(&M->shapes[%d].s);%s %s }", a[1], g.fill("s_->f", a[2], kinds), g.setref(a[0], "s_"))
+		g.w("{ ak_struct *s_ = ak_struct_new_raw(&M->shapes[%d].s);%s %s }", a[1], g.fill("s_->f", a[2], kinds), g.setref(a[0], "s_"))
 	case "GETF":
 		field := fmt.Sprintf("((ak_struct *)%s)->f[%d]", g.src(a[1]), a[2])
 		switch {
@@ -591,7 +694,11 @@ func (g *gen) structOp(name string, in insn) bool {
 				kinds = append(kinds, fd.Kind)
 			}
 		}
-		g.w("{ ak_enum *e_ = ak_enum_new(&M->shapes[%d].s, %d);%s %s }", a[1], a[2], g.fill("e_->f", a[3], kinds), g.setref(a[0], "e_"))
+		ctor := "ak_enum_new"
+		if len(kinds) > 0 {
+			ctor = "ak_enum_new_raw"
+		}
+		g.w("{ ak_enum *e_ = %s(&M->shapes[%d].s, %d);%s %s }", ctor, a[1], a[2], g.fill("e_->f", a[3], kinds), g.setref(a[0], "e_"))
 	case "ECASE":
 		g.w("%s = ak_enum_case(%s);", g.ri(a[0]), g.src(a[1]))
 	case "GETP":
@@ -1079,7 +1186,11 @@ func (g *gen) intrinsic(in insn, h string) bool {
 		if g.f.Kinds[a[2]+i] != k {
 			return false
 		}
-		args = append(args, g.r(a[2]+i)+"."+member(k))
+		if k == bc.KRef {
+			args = append(args, g.src(a[2]+i))
+		} else {
+			args = append(args, g.r(a[2]+i)+"."+member(k))
+		}
 	}
 	v := fmt.Sprintf("(ak_val){.%s = %s}", member(it.ret), fmt.Sprintf(it.c, args...))
 	if a[0] != bc.None && g.f.Kinds[a[0]] != it.ret {

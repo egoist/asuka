@@ -676,7 +676,16 @@ func literalText(seg string, raw, multiline bool) string {
 	return s
 }
 
-func (b *fb) stringLit(e *syntax.StringLit, dst int) int {
+// interpPart is one piece of an interpolated string or fused string + chain:
+// literal text (x == nil) or an expression (with an optional format spec).
+type interpPart struct {
+	text string
+	x    syntax.Expr
+	spec string
+}
+
+// litParts splits a StringLit into its literal and interpolated parts.
+func (b *fb) litParts(e *syntax.StringLit) []interpPart {
 	segs := e.Segments
 	if e.Multiline {
 		// Dedent the text as one, keeping the interpolations' places.
@@ -685,31 +694,41 @@ func (b *fb) stringLit(e *syntax.StringLit, dst int) int {
 		segs = strings.Split(check.Dedent(joined), mark)
 	}
 	if len(e.Interps) == 0 {
-		r := b.out(dst, bc.KRef)
-		b.emit(op("KSTR"), r, b.l.str(literalText(segs[0], e.Raw, e.Multiline)))
-		return r
+		if s := literalText(segs[0], e.Raw, e.Multiline); s != "" {
+			return []interpPart{{text: s}}
+		}
+		return nil
 	}
-	// INTERP over a block: text, value, text, ...
-	type part struct {
-		text string
-		x    syntax.Expr // nil for text
-		spec string      // x's format ("" none)
-	}
-	var parts []part
+	parts := make([]interpPart, 0, len(e.Interps)*2+1)
 	for i, x := range e.Interps {
 		if s := literalText(segs[i], e.Raw, e.Multiline); s != "" {
-			parts = append(parts, part{text: s})
+			parts = append(parts, interpPart{text: s})
 		}
-		pt := part{x: x}
+		pt := interpPart{x: x}
 		if i < len(e.Specs) && e.Specs[i] != nil {
 			pt.spec = e.Specs[i].Text
 		}
 		parts = append(parts, pt)
 	}
 	if s := literalText(segs[len(segs)-1], e.Raw, e.Multiline); s != "" {
-		parts = append(parts, part{text: s})
+		parts = append(parts, interpPart{text: s})
 	}
-	interp := func(parts []part, r int) {
+	return parts
+}
+
+// emitInterp lowers a sequence of interpParts into INTERP instruction(s).
+func (b *fb) emitInterp(parts []interpPart, dst int) int {
+	if len(parts) == 0 {
+		r := b.out(dst, bc.KRef)
+		b.emit(op("KSTR"), r, b.l.str(""))
+		return r
+	}
+	if len(parts) == 1 && parts[0].x == nil {
+		r := b.out(dst, bc.KRef)
+		b.emit(op("KSTR"), r, b.l.str(parts[0].text))
+		return r
+	}
+	interp := func(parts []interpPart, r int) {
 		var ks []bc.Kind
 		var vals []int
 		var kinds []byte
@@ -759,6 +778,19 @@ func (b *fb) stringLit(e *syntax.StringLit, dst int) int {
 		acc = r
 	}
 	return b.copyTo(acc, dst)
+}
+
+func (b *fb) stringLit(e *syntax.StringLit, dst int) int {
+	if len(e.Interps) == 0 {
+		segs := e.Segments
+		if e.Multiline {
+			segs = []string{check.Dedent(segs[0])}
+		}
+		r := b.out(dst, bc.KRef)
+		b.emit(op("KSTR"), r, b.l.str(literalText(segs[0], e.Raw, e.Multiline)))
+		return r
+	}
+	return b.emitInterp(b.litParts(e), dst)
 }
 
 // interpFmt flags an INTERP part written by its format (ak_op_interp's
@@ -1250,28 +1282,36 @@ func (b *fb) binary(e *syntax.BinaryExpr, dst int) int {
 		}
 		return b.copyTo(b.callB("arr.range", bc.KRef, from, to), dst)
 	}
-	if parts := b.stringChain(e); len(parts) > 2 {
-		// a + b + c: one string made of them all, not one a +.
-		if len(parts) <= literalChunk {
-			// Each computed into its place in INTERP's block.
-			ks := make([]bc.Kind, len(parts))
-			for i := range ks {
-				ks[i] = bc.KRef
+	if raw := b.stringChain(e); len(raw) >= 2 {
+		// Fuse chains of string +s and interpolated StringLits into a single
+		// INTERP, folding adjacent constant literals. Keep 2-operand var + x
+		// as CONCAT so in-place append (ak_str_append) still applies.
+		var parts []interpPart
+		hasInterp := false
+		for _, p := range raw {
+			if sl, ok := p.(*syntax.StringLit); ok {
+				if len(sl.Interps) > 0 {
+					hasInterp = true
+				}
+				for _, pt := range b.litParts(sl) {
+					if pt.x == nil && len(parts) > 0 && parts[len(parts)-1].x == nil {
+						parts[len(parts)-1].text += pt.text
+					} else {
+						parts = append(parts, pt)
+					}
+				}
+			} else {
+				parts = append(parts, interpPart{x: p})
 			}
-			blk := b.regs(ks)
-			for i, p := range parts {
-				b.move(blk+i, b.chainPart(p, blk+i))
+		}
+		allConst := len(parts) == 0 || (len(parts) == 1 && parts[0].x == nil)
+		_, firstIsLit := raw[0].(*syntax.StringLit)
+		if allConst || len(raw) > 2 || (hasInterp && firstIsLit) {
+			if len(parts) == 1 && parts[0].x != nil {
+				return b.chainPart(parts[0].x, dst)
 			}
-			r := b.out(dst, bc.KRef)
-			b.emit(op("INTERP"), r, blk, len(parts), b.l.str("")) // no kinds: all strings
-			b.releaseRegs(blk, ks)
-			return r
+			return b.emitInterp(parts, dst)
 		}
-		vals := make([]int, len(parts))
-		for i, p := range parts {
-			vals[i] = b.chainPart(p, -1)
-		}
-		return b.joinStrings(vals, dst)
 	}
 	xt, yt := b.typeOf(e.X), b.typeOf(e.Y)
 	x := b.value(e.X, -1)

@@ -256,7 +256,8 @@ static inline ak_str *ak_op_tostr(ak_val v, uint16_t k) {
 #define AK_INTERP_FMT 0x80
 static inline ak_str *ak_op_interp_in(ak_strbuf *buf, const ak_val *R, uint16_t b, uint16_t n, const ak_str *kinds) {
 	if (kinds->len == 0) return buf ? ak_strs_join_in(buf, R + b, n) : ak_strs_join(R + b, n);
-	ak_strb sb = {0};
+	ak_strb sb;
+	ak_strb_init(&sb);
 	const uint8_t *k = (const uint8_t *)kinds->data, *kend = k + kinds->len;
 	for (uint16_t i = 0; i < n; i++) {
 		ak_val v = R[b + i];
@@ -269,13 +270,29 @@ static inline ak_str *ak_op_interp_in(ak_strbuf *buf, const ak_val *R, uint16_t 
 			continue;
 		}
 		switch (kd) {
-		case AK_K_INT: ak_strb_int(&sb, v.i); break;
-		case AK_K_FLOAT: ak_strb_float(&sb, v.f); break;
-		case AK_K_BOOL: ak_strb_bool(&sb, v.i != 0); break;
-		default:
-			if (v.p) ak_strb_str(&sb, v.p);
+		case AK_K_INT: {
+			char tmp[24];
+			char *p = ak_int_digits(v.i, tmp + sizeof tmp);
+			ak_strb_put_small(&sb, p, (size_t)(tmp + sizeof tmp - p));
 			break;
 		}
+		case AK_K_FLOAT: ak_strb_float(&sb, v.f); break;
+		case AK_K_BOOL: ak_strb_put_small(&sb, v.i ? "true" : "false", v.i ? 4 : 5); break;
+		default: {
+			const ak_str *s = v.p;
+			if (s && s->len) ak_strb_put_small(&sb, s->data, s->len);
+			break;
+		}
+		}
+	}
+	if (AK_LIKELY(!sb.b.data)) {
+		if (sb.n == 0) return ak_str_empty();
+		if (buf && sb.n <= AK_STRBUF_ROOM) {
+			ak_str *s = ak_strbuf_str(buf, sb.n);
+			memcpy(s->data, sb.small, sb.n);
+			return s;
+		}
+		return ak_str_new(sb.small, sb.n);
 	}
 	return buf ? ak_strb_finish_in(&sb, buf) : ak_strb_finish(&sb);
 }
@@ -285,7 +302,7 @@ static inline ak_str *ak_op_interp(const ak_val *R, uint16_t b, uint16_t n, cons
 void ak_vm_closure_drop(ak_closure *c);
 
 static inline ak_closure *ak_op_clos(const ak_func *g, const ak_val *caps) {
-	ak_closure *c = ak_closure_new(ak_vm_closure_invoke, g, g->ncap, g->capkinds);
+	ak_closure *c = ak_closure_new_raw(ak_vm_closure_invoke, g, g->ncap, g->capkinds);
 	c->sig = g->sig;
 	for (uint16_t i = 0; i < g->ncap; i++) {
 		c->caps[i] = caps[i];
@@ -335,7 +352,7 @@ static inline void ak_op_vtake(ak_val *R, uint16_t a, ak_box *b) {
 }
 
 static inline ak_struct *ak_op_news(const ak_shape *s, const ak_val *f) {
-	ak_struct *o = ak_struct_new(s);
+	ak_struct *o = ak_struct_new_raw(s);
 	for (uint16_t i = 0; i < s->nfields; i++) {
 		o->f[i] = f[i];
 		ak_retain_val(o->f[i], (ak_kind)s->kinds[i]);
@@ -371,7 +388,7 @@ static inline void ak_op_setf(ak_val *R, uint16_t a, uint16_t i, ak_val v) {
 }
 
 static inline ak_enum *ak_op_newe(const ak_shape *s, uint16_t ci, const ak_val *f) {
-	ak_enum *e = ak_enum_new(s, ci);
+	ak_enum *e = ak_enum_new_raw(s, ci);
 	const ak_case *c = &s->cases[ci];
 	for (uint16_t i = 0; i < c->nfields; i++) {
 		e->f[i] = f[i];
@@ -388,7 +405,7 @@ static inline void ak_op_getp(ak_val *R, uint16_t a, const ak_enum *e, uint16_t 
 }
 
 static inline ak_arr *ak_op_newa(ak_kind k, const ak_shape *s, const ak_val *items, uint16_t n) {
-	ak_arr *arr = ak_arr_new(k, s, n);  // k: AK_ARR_KIND's
+	ak_arr *arr = ak_arr_new_raw(k, s, n);  // k: AK_ARR_KIND's
 	for (uint16_t i = 0; i < n; i++) {
 		ak_arr_put(arr, i, items[i]);
 		ak_retain_val(items[i], (ak_kind)(k & 0xf));
@@ -882,6 +899,51 @@ static inline int ak_op_acall(ak_co *co, ak_val *v, uintptr_t lim) {
 	co->adepth--;
 	if (s == AK_RUN_RET || s == AK_RUN_THROW) ak_vm_pop_frame(co);
 	return s;
+}
+
+// 2-slot lock-free inline cache for compiled CALLI sites (megamorphic or
+// fallback past speculative devirtualization), safe across spawn workers.
+_Static_assert(offsetof(ak_struct, shape) == offsetof(ak_enum, shape), "struct and enum share shape offset");
+typedef struct ak_cg_ic {
+	const ak_shape *shape[2];
+	const ak_func *fn[2];
+} ak_cg_ic;
+
+static inline const ak_shape *ak_cg_obj_shape(const void *obj) {
+	const ak_obj *o = obj;
+	if (AK_LIKELY(o != NULL && (o->tag == AK_TAG_STRUCT || o->tag == AK_TAG_ENUM))) return ((const ak_struct *)o)->shape;
+	return NULL;
+}
+
+__attribute__((noinline, cold, unused)) static const ak_func *ak_cg_ic_miss(ak_cg_ic *ic, void *obj, ak_str *name) {
+	const ak_func *g = ak_vm_method(obj, name);
+	if (!g) ak_panic("no method %s", name->data);
+	const ak_shape *s = ak_cg_obj_shape(obj);
+	if (s && s != (const ak_shape *)(uintptr_t)1) {
+		for (int i = 0; i < 2; i++) {
+			const ak_shape *cur = __atomic_load_n(&ic->shape[i], __ATOMIC_ACQUIRE);
+			if (cur == s) break;
+			if (cur == NULL) {
+				const ak_shape *expected = NULL;
+				const ak_shape *busy = (const ak_shape *)(uintptr_t)1;
+				if (__atomic_compare_exchange_n(&ic->shape[i], &expected, busy, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+					ic->fn[i] = g;
+					__atomic_store_n(&ic->shape[i], s, __ATOMIC_RELEASE);
+				}
+				break;
+			}
+		}
+	}
+	return g;
+}
+
+static inline const ak_func *ak_cg_ic_lookup(ak_cg_ic *ic, void *obj, ak_str *name) {
+	const ak_shape *s = ak_cg_obj_shape(obj);
+	if (AK_LIKELY(s != NULL)) {
+		if (AK_LIKELY(__atomic_load_n(&ic->shape[0], __ATOMIC_ACQUIRE) == s)) return ic->fn[0];
+		if (AK_LIKELY(__atomic_load_n(&ic->shape[1], __ATOMIC_ACQUIRE) == s)) return ic->fn[1];
+	}
+	return ak_cg_ic_miss(ic, obj, name);
 }
 
 #endif

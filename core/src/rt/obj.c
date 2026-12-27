@@ -440,10 +440,16 @@ ak_struct *ak_struct_new(const ak_shape *s) {
 	return o;
 }
 
+ak_struct *ak_struct_new_raw(const ak_shape *s) {
+	ak_struct *o = ak_obj_new_raw(AK_TAG_STRUCT, sizeof(ak_struct) + sizeof(ak_val) * s->nfields);
+	o->shape = s;
+	return o;
+}
+
 ak_struct *ak_struct_mut(ak_struct **sp) {
 	ak_struct *s = *sp;
 	if (ak_unique(s)) return s;
-	ak_struct *c = ak_struct_new(s->shape);
+	ak_struct *c = ak_struct_new_raw(s->shape);
 	for (uint16_t i = 0; i < s->shape->nfields; i++) {
 		c->f[i] = s->f[i];
 		ak_retain_val(c->f[i], (ak_kind)s->shape->kinds[i]);
@@ -487,8 +493,18 @@ ak_enum *ak_enum_new(const ak_shape *s, uint16_t ci) {
 	return e;
 }
 
+ak_enum *ak_enum_new_raw(const ak_shape *s, uint16_t ci) {
+	AK_ASSERT(ci < s->ncases);
+	const ak_case *c = &s->cases[ci];
+	if (c->nfields == 0) return ak_enum_new(s, ci);
+	ak_enum *e = ak_obj_new_raw(AK_TAG_ENUM, sizeof(ak_enum) + sizeof(ak_val) * c->nfields);
+	e->shape = s;
+	e->h.aux = ci;
+	return e;
+}
+
 ak_box *ak_box_new(ak_kind k, ak_val v) {
-	ak_box *b = ak_obj_new(AK_TAG_BOX, sizeof(ak_box));
+	ak_box *b = ak_obj_new_raw(AK_TAG_BOX, sizeof(ak_box));
 	b->h.aux = (uint16_t)k;
 	b->v = v;
 	return b;
@@ -500,6 +516,17 @@ ak_closure *ak_closure_new(ak_invoke_fn invoke, const void *fn, uint16_t ncap, c
 	c->fn = fn;
 	c->ncap = ncap;
 	c->capkinds = capkinds;
+	return c;
+}
+
+ak_closure *ak_closure_new_raw(ak_invoke_fn invoke, const void *fn, uint16_t ncap, const uint8_t *capkinds) {
+	ak_closure *c = ak_obj_new_raw(AK_TAG_CLOSURE, sizeof(ak_closure) + sizeof(ak_val) * ncap);
+	c->invoke = invoke;
+	c->drop = NULL;
+	c->fn = fn;
+	c->capkinds = capkinds;
+	c->ncap = ncap;
+	c->sig = 0;
 	return c;
 }
 
@@ -611,7 +638,7 @@ static AK_ALWAYS_INLINE bool eq_enter(walk_frame *f, ak_obj *a, ak_obj *b) {
 		for (uint32_t i = 0; i < x->len; i++) {
 			if (x->dead[i]) continue;
 			ak_val v;
-			if (!ak_map_get(y, x->keys[i], &v) || !scalar_eq(x->vals[i], v, vk)) return false;
+			if (!ak_map_get(y, x->keys[i], &v) || (vk != AK_K_VOID && !scalar_eq(x->vals[i], v, vk))) return false;
 		}
 		return true;
 	}
@@ -916,7 +943,7 @@ static ak_obj *shell(ak_obj *o) {
 		c->h.flags = m->h.flags;
 		if (vk != AK_K_REF)
 			for (uint32_t i = 0; i < m->len; i++)
-				if (!m->dead[i]) ak_map_set(&c, ak_deep_copy(m->keys[i], kk), m->vals[i]);
+				if (!m->dead[i]) ak_map_set(&c, ak_deep_copy(m->keys[i], kk), vk == AK_K_VOID ? (ak_val){0} : m->vals[i]);
 		return &c->h;
 	}
 	case AK_TAG_STRUCT: {

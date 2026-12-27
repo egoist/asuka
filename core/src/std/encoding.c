@@ -55,7 +55,7 @@ static ak_str *b64(const ak_bytes *b, const char *alpha, bool pad) {
 	const uint16_t *t = alpha == std_alpha ? enc_std : enc_url;
 	size_t n = b ? b->len : 0;
 	size_t out = pad ? (n + 2) / 3 * 4 : n / 3 * 4 + (n % 3 ? n % 3 + 1 : 0);
-	ak_str *s = ak_str_new(NULL, out);
+	ak_str *s = ak_str_raw(out);
 	char *o = s->data;
 	const uint8_t *p = n ? b->data : NULL;
 	size_t i = 0;
@@ -154,7 +154,7 @@ static ak_val hex_encode(ak_val *args, uint32_t n) {
 	size_t len = b ? b->len : 0;
 	AK_UNUSED(digits);
 	make_tables();
-	ak_str *s = ak_str_new(NULL, len * 2);
+	ak_str *s = ak_str_raw(len * 2);
 	const uint8_t *p = len ? b->data : NULL;
 	char *o = s->data;
 	for (size_t i = 0; i < len; i++) memcpy(o + 2 * i, &enc_hex[p[i]], 2);

@@ -87,7 +87,7 @@ bool ak_keep_encode(ak_buf *b, ak_val v, ak_kind k) {
 		ak_buf_u32(b, m->live);
 		for (uint32_t i = 0; i < m->len; i++) {
 			if (m->dead[i]) continue;
-			if (!ak_keep_encode(b, m->keys[i], kk) || !ak_keep_encode(b, m->vals[i], vk)) return false;
+			if (!ak_keep_encode(b, m->keys[i], kk) || !ak_keep_encode(b, vk == AK_K_VOID ? (ak_val){0} : m->vals[i], vk)) return false;
 		}
 		return true;
 	}

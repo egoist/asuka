@@ -18,7 +18,7 @@ static ak_val escape(ak_val *args, uint32_t n) {
 	size_t len = s->len, more = 0;
 	for (size_t i = 0; i < len; i++) more += extra[p[i]];
 	if (!more) return (ak_val){.p = ak_retain(s)};
-	ak_str *r = ak_str_new(NULL, len + more);
+	ak_str *r = ak_str_raw(len + more);
 	char *o = r->data;
 	size_t run = 0;
 	for (size_t i = 0; i < len; i++) {

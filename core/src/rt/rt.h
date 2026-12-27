@@ -325,7 +325,8 @@ static inline size_t ak_str_room(const ak_str *s) {
 	return !s->h.aux || (s->h.flags & AK_STR_SLAB) ? s->len : ((size_t)1 << s->h.aux) - 1;
 }
 
-ak_str *ak_str_new(const char *s, size_t n);  // s NULL: n bytes the caller fills
+ak_str *ak_str_new(const char *s, size_t n);  // s NULL: n zero bytes; s non-NULL: raw alloc + copy
+ak_str *ak_str_raw(size_t n);                 // n uninitialized bytes + NUL; caller fills all n bytes
 
 // Pieces: the many small strings one operation cuts a string into
 // (split, lines, fields, chars) are made one after another in slabs of
@@ -364,6 +365,7 @@ typedef struct ak_pieces {
 #endif
 #endif
 void ak_pieces_start(ak_pieces *p, const ak_str *from, size_t left);
+void ak_pieces_start_raw(ak_pieces *p, const char *from_end, uint8_t flags, size_t left);
 ak_str *ak_piece_slow(ak_pieces *p, const char *s, size_t n);
 static AK_ALWAYS_INLINE ak_str *ak_piece(ak_pieces *p, const char *s, size_t n) {
 #if !defined(AK_NO_SLABS)
@@ -426,6 +428,13 @@ ak_str *ak_str_concat(ak_str *a, ak_str *b);
 void ak_str_append(ak_str **s, const ak_str *t);
 ak_str *ak_str_from_int(int64_t v);
 ak_str *ak_str_from_uint(uint64_t v);
+// ak_int_digits / ak_uint_digits write decimal digits backwards ending at
+// end (24 bytes room before end) and return the start pointer.
+char *ak_int_digits(int64_t v, char *end);
+char *ak_uint_digits(uint64_t v, char *end);
+// ak_eisel_lemire converts m * 10^q (m != 0) to double into *out; false
+// when strtod must decide (halfway, subnormal, or out of table range).
+bool ak_eisel_lemire(uint64_t m, int q, bool neg, double *out);
 ak_str *ak_str_from_float(double v);  // shortest round-trip form
 // ak_float_text writes v as ak_str_from_float does into buf (32 bytes
 // room); its length. No allocation.
@@ -488,6 +497,11 @@ typedef struct ak_strb {
 	uint32_t n;      // bytes in small, while b.data is NULL
 	char small[116];
 } ak_strb;
+// ak_strb_init initializes b without zeroing small[116].
+static inline void ak_strb_init(ak_strb *b) {
+	b->b = (ak_buf){0};
+	b->n = 0;
+}
 void ak_strb_str(ak_strb *b, const ak_str *s);
 void ak_strb_cstr(ak_strb *b, const char *s, size_t n);
 void ak_strb_int(ak_strb *b, int64_t v);
@@ -498,6 +512,20 @@ void ak_strb_char(ak_strb *b, char c);
 // ak_strb_room: room for n more bytes at the returned pointer, which
 // ak_strb_wrote(b, k) then says k of were written.
 char *ak_strb_room(ak_strb *b, size_t n);
+char *ak_strb_room_slow(ak_strb *b, size_t n);
+static inline char *ak_strb_room_fast(ak_strb *b, size_t n) {
+	if (AK_LIKELY(!b->b.data && n <= sizeof b->small - b->n)) return b->small + b->n;
+	return ak_strb_room_slow(b, n);
+}
+static inline void ak_strb_put_small(ak_strb *b, const char *s, size_t n) {
+	if (!n) return;
+	if (AK_LIKELY(!b->b.data && n <= sizeof b->small - b->n)) {
+		memcpy(b->small + b->n, s, n);
+		b->n += (uint32_t)n;
+		return;
+	}
+	ak_strb_cstr(b, s, n);
+}
 static inline void ak_strb_wrote(ak_strb *b, size_t k) {
 	if (b->b.data) b->b.len += k;
 	else b->n += (uint32_t)k;
@@ -665,7 +693,9 @@ typedef struct ak_arr {
 // packed, a byte each; others values, unless elem says how to store
 // them (AK_ARR_KIND: a sized integer's width; ak_arr_new_packed).
 ak_arr *ak_arr_new(ak_kind elem, const ak_shape *shape, uint32_t cap);
+ak_arr *ak_arr_new_raw(ak_kind elem, const ak_shape *shape, uint32_t cap);
 ak_arr *ak_arr_new_packed(ak_kind kind, ak_elem elem, uint32_t cap);
+ak_arr *ak_arr_new_packed_raw(ak_kind kind, ak_elem elem, uint32_t cap);
 static inline ak_kind ak_arr_kind(const ak_arr *a) { return (ak_kind)a->h.aux; }
 static inline bool ak_arr_packed(const ak_arr *a) { return a->elem != AK_E_VAL; }
 // ak_arr_vals is the elements of an array of values (not packed).
@@ -792,10 +822,10 @@ typedef struct ak_map {
 	ak_obj h;  // h.aux: key kind | value kind << 4; h.flags: AK_MAP_STRKEYS, AK_MAP_SET
 	uint32_t len, cap;   // entries used, entries allocated (includes deleted)
 	uint32_t live;       // entries not deleted
-	uint32_t nslots;     // index slots (a power of 2)
-	ak_val *keys, *vals;
+	uint32_t nslots;     // index slots (0 or a power of 2 >= 16)
+	ak_val *keys, *vals; // vals is NULL for sets (AK_K_VOID)
 	uint8_t *dead;
-	uint64_t *slots;     // map.c's index: the key's hash << 32 | entry + 1 (0 empty)
+	void *slots;         // map.c's SwissTable index (ctrl[nslots+16] + uint32_t idx[nslots])
 	const ak_shape *vshape;
 } ak_map;
 
@@ -956,7 +986,8 @@ typedef struct ak_struct {
 	ak_val f[];
 } ak_struct;
 
-ak_struct *ak_struct_new(const ak_shape *s);  // fields zero; the caller fills them
+ak_struct *ak_struct_new(const ak_shape *s);      // fields zero; the caller fills them
+ak_struct *ak_struct_new_raw(const ak_shape *s);  // fields uninitialized; caller fills all
 ak_struct *ak_struct_mut(ak_struct **s);
 
 typedef struct ak_enum {
@@ -965,7 +996,8 @@ typedef struct ak_enum {
 	ak_val f[];
 } ak_enum;
 
-ak_enum *ak_enum_new(const ak_shape *s, uint16_t c);  // a payloadless case: a shared immortal
+ak_enum *ak_enum_new(const ak_shape *s, uint16_t c);      // a payloadless case: a shared immortal
+ak_enum *ak_enum_new_raw(const ak_shape *s, uint16_t c);  // payload fields uninitialized; caller fills all
 static inline uint16_t ak_enum_case(const ak_enum *e) { return e->h.aux; }
 
 typedef struct ak_box {
@@ -1002,6 +1034,7 @@ struct ak_closure {
 };
 
 ak_closure *ak_closure_new(ak_invoke_fn invoke, const void *fn, uint16_t ncap, const uint8_t *capkinds);
+ak_closure *ak_closure_new_raw(ak_invoke_fn invoke, const void *fn, uint16_t ncap, const uint8_t *capkinds);
 static inline ak_val ak_call(ak_closure *c, ak_val *args, uint32_t nargs) { return c->invoke(c, args, nargs); }
 
 // Objects with their own destructor (runtime objects: cells, tasks,

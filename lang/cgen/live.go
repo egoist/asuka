@@ -111,11 +111,19 @@ func (g *gen) maybeRefs(ins []insn) []regset {
 			some(r)
 		}
 		if g.pl.moveIn[k] {
-			v := a[2]
-			if name == "SETIF" {
+			var v int
+			switch name {
+			case "SETIF":
 				v = a[3]
+			case "MOVR":
+				v = a[1]
+			default:
+				v = a[2]
 			}
 			none(v)
+		}
+		for r := range g.pl.moveRegs[k] {
+			none(r)
 		}
 		return o
 	}
