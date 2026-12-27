@@ -57,6 +57,42 @@ func TestControlsFixedSize(t *testing.T) {
 // The controls of their own files on a Mac (Chip.swift, DateRange.swift):
 // chips, disclosures and date ranges, driven as the user would.
 
+// A slider shows its first value where it is in its range, wherever the
+// range is (an NSSlider is made from 0 to 1, and keeps its value within),
+// and a value changed together with the bound it needs.
+func TestControlsSliderRange(t *testing.T) {
+	a := Run(t, `
+		component C {
+		  state value = 130.0
+		  state max = 150.0
+		  Column {
+		    width: 300
+		    Slider { value: value; min: 50; max: max }
+		    Slider { value: 4000; min: 2500; max: 6500 }
+		    Slider { value: 0; min: -100; max: 100 }
+		    Button("More") { on press { value = 300; max = 400 } }
+		    Text("max {max}")
+		  }
+		}
+		app { C() }
+	`)
+	check := func(tr *Tree, want ...[3]float64) {
+		t.Helper()
+		sliders := tr.Kind("Slider")
+		if len(sliders) != len(want) {
+			t.Fatalf("%d sliders:\n%s", len(sliders), tr.Raw())
+		}
+		for i, w := range want {
+			if got := [3]float64{sliders[i].Num("doubleValue"), sliders[i].Num("min"), sliders[i].Num("max")}; got != w {
+				t.Errorf("slider %d: value, min, max %v, not %v", i, got, w)
+			}
+		}
+	}
+	check(a.UntilText("max 150"), [3]float64{130, 50, 150}, [3]float64{4000, 2500, 6500}, [3]float64{0, -100, 100})
+	a.Do("tap More")
+	check(a.UntilText("max 400"), [3]float64{300, 50, 400}, [3]float64{4000, 2500, 6500}, [3]float64{0, -100, 100})
+}
+
 // Chips are recessed buttons: a filter chip is a push-on-push-off one whose
 // click toggles its selection (the checkmark in place of its icon), an
 // action chip's click presses it, and a removable chip's remove button (its

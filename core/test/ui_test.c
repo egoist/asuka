@@ -847,6 +847,69 @@ TEST(controls) {
 	ak_release(seg_sel), ak_release(picked), ak_release(slid);
 }
 
+static void *range_value, *range_min, *range_max;
+
+static ak_val range_app(ak_closure *c, ak_val *a, uint32_t n) {
+	AK_UNUSED(c), AK_UNUSED(a), AK_UNUSED(n);
+	ak_view *col = ak_ui_new(AK_EL_COLUMN);
+	ak_view *sl = ak_ui_new(AK_EL_SLIDER);
+	bind(sl, AK_KEY_SLIDER_VALUE, read_cell, range_value);
+	bind(sl, AK_KEY_SLIDER_MIN, read_cell, range_min);
+	bind(sl, AK_KEY_SLIDER_MAX, read_cell, range_max);
+	add(col, sl);
+	ak_view *st = ak_ui_new(AK_EL_STEPPER);
+	bind(st, AK_KEY_STEPPER_VALUE, read_cell, range_value);
+	bind(st, AK_KEY_STEPPER_MIN, read_cell, range_min);
+	bind(st, AK_KEY_STEPPER_MAX, read_cell, range_max);
+	add(col, st);
+	return (ak_val){.p = col};
+}
+
+// clamped is what a control at v, which keeps its value from min to max,
+// shows after the ops f was sent for view id.
+static double clamped(ak_fake *f, uint32_t id, ak_prop value, ak_prop minp, ak_prop maxp, double v, double min, double max) {
+	for (uint32_t i = 0; i < ak_fake_op_count(f); i++) {
+		ak_op op = ak_fake_op_at(f, i);
+		if (op.code != AK_OP_SET_PROP || op.id != id) continue;
+		if (op.prop == value) v = op.value.f;
+		if (op.prop == minp) min = op.value.f;
+		if (op.prop == maxp) max = op.value.f;
+		v = v < min ? min : v > max ? max : v;
+	}
+	return v;
+}
+
+// A host's slider or stepper keeps its value within the bounds it has as
+// it's given one, so the value comes after them: as the view is made, and
+// again when a bound changes.
+TEST(range_value_after_its_bounds) {
+	range_value = ak_vm_cell_new((ak_val){.f = 130}, AK_K_FLOAT, NULL).p;
+	range_min = ak_vm_cell_new((ak_val){.f = 50}, AK_K_FLOAT, NULL).p;
+	range_max = ak_vm_cell_new((ak_val){.f = 150}, AK_K_FLOAT, NULL).p;
+	ak_uitest *a = mount(range_app, NULL);
+	ak_fake *f = ak_uitest_host(a);
+	uint32_t sl = nth(a, AK_KIND_SLIDER, 0)->id, st = nth(a, AK_KIND_STEPPER, 0)->id;
+	CHECK_EQ_F(clamped(f, sl, AK_PROP_SLIDER_VALUE, AK_PROP_SLIDER_MIN, AK_PROP_SLIDER_MAX, 0, 0, 1), 130);
+	CHECK_EQ_F(clamped(f, st, AK_PROP_STEPPER_VALUE, AK_PROP_STEPPER_MIN, AK_PROP_STEPPER_MAX, 0, 0, 100), 130);
+	// The value and the bound it needs, changed together.
+	ak_fake_reset(f);
+	ak_vm_cell_set(range_value, (ak_val){.f = 300});
+	ak_vm_cell_set(range_max, (ak_val){.f = 400});
+	ak_ui_flush();
+	CHECK_EQ_F(clamped(f, sl, AK_PROP_SLIDER_VALUE, AK_PROP_SLIDER_MIN, AK_PROP_SLIDER_MAX, 130, 50, 150), 300);
+	CHECK_EQ_F(clamped(f, st, AK_PROP_STEPPER_VALUE, AK_PROP_STEPPER_MIN, AK_PROP_STEPPER_MAX, 130, 50, 150), 300);
+	// The whole range, past the old one.
+	ak_fake_reset(f);
+	ak_vm_cell_set(range_value, (ak_val){.f = 600});
+	ak_vm_cell_set(range_min, (ak_val){.f = 500});
+	ak_vm_cell_set(range_max, (ak_val){.f = 700});
+	ak_ui_flush();
+	CHECK_EQ_F(clamped(f, sl, AK_PROP_SLIDER_VALUE, AK_PROP_SLIDER_MIN, AK_PROP_SLIDER_MAX, 300, 50, 400), 600);
+	CHECK_EQ_F(clamped(f, st, AK_PROP_STEPPER_VALUE, AK_PROP_STEPPER_MIN, AK_PROP_STEPPER_MAX, 300, 50, 400), 600);
+	done(a);
+	ak_release(range_value), ak_release(range_min), ak_release(range_max);
+}
+
 // ---- SafeArea (TestSafeAreaAndKeyboard) ----
 
 static ak_val safe_app(ak_closure *c, ak_val *a, uint32_t n) {
