@@ -1,0 +1,28 @@
+// SelectAll is a web e2e's app (e2e/selectall_test.go): two selectable
+// texts and a field, and a screen and a sheet with a text of their own.
+
+state open = false
+state name = "Ada"
+
+app {
+  Stack { Home() }
+}
+
+screen Home {
+  Column {
+    padding: 20; gap: 14
+    Text("AK-2041-7785") { selectable: true }
+    Text("12 Harbor Street") { selectable: true }
+    TextField { bind text: name }
+    Button("Push") { on press { push(Pushed()) } }
+    Button("Open") { on press { open = true } }
+    Sheet {
+      bind open: open
+      Text("In the sheet") { selectable: true }
+    }
+  }
+}
+
+screen Pushed {
+  Text("In the screen") { selectable: true }
+}

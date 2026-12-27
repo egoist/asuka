@@ -51,6 +51,7 @@
 import { Kind, KindProp as P, Event, Events, Command, Reader, TitleBar, WindowAction, DetentKind, environment as newEnv } from "./ops.js";
 import { Flag, place, center, trayAnchor, focusIn, transient } from "./window.js";
 import { own, autocomplete, inputModes } from "./views.js";
+import { keyOf } from "./keys.js";
 import { decodeAlertFields, fieldChanged, AlertFieldFlags } from "./alertfields.js";
 import { decodeActions } from "./host.js";
 import { MenuFlags } from "./actions.js";
@@ -139,9 +140,15 @@ export class Navigation {
     this.guard = false; // a history entry stands for the app's back
     this.words = {};
     this.routes = null; // the main window's Router's address (history.js)
+    this.pressed = null; // the selectable text the last press was in, and what it said
+    this.pressedText = "";
     addEventListener("popstate", (e) => this.popstate(e));
     addEventListener("keydown", (e) => this.key(e));
     addEventListener("pointerdown", (e) => this.pressOutside(e), true);
+    addEventListener("pointerdown", (e) => {
+      this.pressed = e.target.closest?.(".asuka-selectable");
+      this.pressedText = this.pressed?.textContent;
+    }, true);
     this.edgeSwipe();
   }
 
@@ -1647,9 +1654,11 @@ export class Navigation {
 
   key(e) {
     if (e.defaultPrevented) return;
+    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+    const k = keyOf(e, mac);
+    if (k?.mods === 1 && k.names.includes("a") && this.selectAll(e.composedPath()[0])) { e.preventDefault(); return; }
     // An app in an element of a page (not the whole page) takes the keys typed in it.
     if (!this.h.options.fullPage && !this.h.container.contains(e.target)) return;
-    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
     const backKey = (e.altKey && e.key === "ArrowLeft" && !mac) || (e.metaKey && e.key === "[" && mac) || e.key === "BrowserBack";
     const escape = e.key === "Escape" && !this.dialogs.some((d) => d.dialog?.matches?.(":modal") || d.kind === Kind.Popover);
     // A flyout or a panel with the keyboard closes as the user closes it,
@@ -1667,6 +1676,21 @@ export class Navigation {
     if (backKey || escape) {
       if (this.back()) e.preventDefault();
     }
+  }
+
+  /**
+   * selectAll selects all of the selectable text last pressed, as a
+   * desktop's text view does, where the browser's select all takes in
+   * every one on the page. It says whether it did: not from a text field,
+   * nor for a text gone, covered, or changed (a list's row is reused).
+   */
+  selectAll(target) {
+    const text = this.pressed;
+    if (!text || target.isContentEditable || target.closest?.("input, textarea")) return false;
+    const modal = this.dialogs.findLast((d) => d.dialog?.matches?.(":modal"))?.dialog;
+    if (!this.h.container.contains(text) || text.textContent !== this.pressedText || text.closest("[inert]") || (modal && !modal.contains(text))) return false;
+    getSelection().selectAllChildren(text);
+    return true;
   }
 
   /**
