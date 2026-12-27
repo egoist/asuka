@@ -336,6 +336,9 @@ type MatchInfo struct {
 	// can't happen for statements, and the checker reported it for
 	// expressions.
 	Exhaustive bool
+	// Missing are the patterns the arms don't cover (patterns.go's
+	// witnesses), for editors' quick fixes; nil when Exhaustive.
+	Missing []string
 	// Rethrow: a match of a caught error whose arms take every error
 	// its do's body may throw (rfcs/0018): an error no arm takes (a
 	// fault) is thrown on, as the catch would have let it go.

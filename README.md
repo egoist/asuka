@@ -58,6 +58,10 @@ app { Counter() }
   build, to TestFlight (its groups, App Review) or a Play track.
 - **`asuka test`**: `test` blocks run on a fake host that lays the app
   out as a phone would, driven by what the screen shows.
+- **Editor support**: `asuka lsp` provides diagnostics, quick fixes,
+  completion, hover, go to definition, rename and formatting for
+  [VS Code](editors/vscode), [Zed](editors/zed), and any LSP editor
+  ([Editors](docs/development.md#editors)).
 
 ## Quick start
 

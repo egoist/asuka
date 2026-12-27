@@ -1220,6 +1220,7 @@ func (c *Checker) matchStmt(s *syntax.MatchStmt) {
 	}
 	ok, missing := c.exhaustive(s.Subject, t, s.Arms)
 	mi.Exhaustive = ok
+	mi.Missing = missing
 	if msg := notCovered(missing, s.Arms, "_ => { }"); !ok && !c.deferMatch(s, s.Subject, s.Arms, mi, msg) {
 		c.errorf(s, diag.NonExhaustiveMatch, "%s", msg)
 	}
@@ -1282,6 +1283,7 @@ func (c *Checker) matchValue(n syntax.Node, subject syntax.Expr, arms []*syntax.
 	}
 	ok, missing := c.exhaustive(subject, t, arms)
 	mi.Exhaustive = ok
+	mi.Missing = missing
 	if msg := notCovered(missing, arms, "_ =>"); !ok && !c.deferMatch(n, subject, arms, mi, msg) {
 		c.errorf(n, diag.NonExhaustiveMatch, "%s", msg)
 	}
