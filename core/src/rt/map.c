@@ -64,7 +64,7 @@ static inline gmask_t group_match_empty(const uint8_t *g) {
 }
 
 static inline gmask_t group_match_empty_or_deleted(const uint8_t *g) {
-	return neon_nibbles(vreinterpretq_u8_s8(vcltzq_s8(vreinterpretq_s8_u8(vld1q_u8(g)))));
+	return neon_nibbles(vreinterpretq_u8_s8(vcltq_s8(vreinterpretq_s8_u8(vld1q_u8(g)), vdupq_n_s8(0))));
 }
 
 static inline uint32_t gmask_first(gmask_t m) { return (uint32_t)(__builtin_ctzll(m) >> 2); }
