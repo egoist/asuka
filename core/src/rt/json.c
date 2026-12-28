@@ -158,7 +158,8 @@ static inline size_t find_escape(const char *s, size_t from, size_t n) {
 // ---- Per-shape field metadata cache (stack-resident, 0 heap allocs) ----
 
 #define JSHAPE_MAX_FIELDS 32
-#define JSHAPE_SLOTS 4
+#define JSHAPE_BITS 3
+#define JSHAPE_SLOTS (1u << JSHAPE_BITS)
 
 typedef struct {
 	const char *name;
@@ -176,10 +177,11 @@ static inline const char *kind_default_desc(uint8_t k) {
 	return k == AK_K_INT ? "i" : k == AK_K_FLOAT ? "f" : k == AK_K_BOOL ? "b" : "s";
 }
 
-static const jshape_entry *jshape_get(jshape_entry cache[JSHAPE_SLOTS], const ak_shape *s) {
-	if (AK_UNLIKELY(!s->names || s->nfields > JSHAPE_MAX_FIELDS)) return NULL;
-	jshape_entry *e = &cache[((uintptr_t)s >> 4) & (JSHAPE_SLOTS - 1)];
-	if (AK_LIKELY(e->shape == s)) return e;
+static inline uint32_t jshape_slot(const ak_shape *s) {
+	return ((uint32_t)((uintptr_t)s >> 3) * 2654435761u) >> (32 - JSHAPE_BITS);
+}
+
+static AK_NOINLINE const jshape_entry *jshape_fill(jshape_entry *e, const ak_shape *s) {
 	e->shape = s;
 	for (uint16_t i = 0; i < s->nfields; i++) {
 		const char *nm = s->names[i];
@@ -197,6 +199,13 @@ static const jshape_entry *jshape_get(jshape_entry cache[JSHAPE_SLOTS], const ak
 		};
 	}
 	return e;
+}
+
+static inline const jshape_entry *jshape_get(jshape_entry *cache, const ak_shape *s) {
+	if (AK_UNLIKELY(!s->names || s->nfields > JSHAPE_MAX_FIELDS)) return NULL;
+	jshape_entry *e = &cache[jshape_slot(s)];
+	if (AK_LIKELY(e->shape == s)) return e;
+	return jshape_fill(e, s);
 }
 
 // ---- Descriptors ----
@@ -260,16 +269,16 @@ typedef struct {
 	const char *jdesc;       // the json.Value descriptor last looked up,
 	const ak_shape *jshape;  // and its shape
 	ak_pieces pieces;        // slab allocator for decoded short strings
-	jshape_entry shapes[JSHAPE_SLOTS];
+	jshape_entry *shapes;    // stack-allocated per-decode shape cache
 	bool failed;
 	char msg[200];
 	void *err;  // what a type's own fromJSON threw: the decode's error
 } parser;
 
-static void pos_of(parser *ps, const char *at, int *line, int *col) {
+static void pos_of(const char *s, const char *end, const char *at, int *line, int *col) {
 	*line = 1;
 	*col = 1;
-	for (const char *c = ps->s; c < at && c < ps->end; c++) {
+	for (const char *c = s; c < at && c < end; c++) {
 		if (*c == '\n') {
 			(*line)++;
 			*col = 1;
@@ -915,7 +924,6 @@ static inline int key_field(parser *ps, const ak_shape *s, const jshape_entry *s
 
 static ak_val object_struct(parser *ps, const ak_shape *s, const char *d) {
 	AK_UNUSED(d);
-	const jshape_entry *se = jshape_get(ps->shapes, s);
 	ak_struct *o = ak_struct_new(s);
 	// Which fields the object set (1; 2 by their own name, which a
 	// snake_case key doesn't replace): on the stack for most structs.
@@ -935,6 +943,8 @@ static ak_val object_struct(parser *ps, const ak_shape *s, const char *d) {
 		ws(ps);
 		bool loose;
 		const char *fd = NULL;
+		// Refresh on every key: decoding a nested struct may evict s's slot.
+		const jshape_entry *se = jshape_get(ps->shapes, s);
 		int idx = key_field(ps, s, se, next, &loose, &fd);
 		if (AK_UNLIKELY(ps->failed)) goto done;
 		ws(ps);
@@ -968,6 +978,7 @@ static ak_val object_struct(parser *ps, const ak_shape *s, const char *d) {
 check:
 	if (AK_UNLIKELY(nset < s->nfields)) {
 		extern const char *ak_json_field_desc(const ak_shape *s, int i);
+		const jshape_entry *se = jshape_get(ps->shapes, s);
 		for (uint16_t i = 0; i < s->nfields; i++) {
 			if (set[i]) continue;
 			const char *fd = se ? se->f[i].fd : ak_json_field_desc(s, i);
@@ -1493,7 +1504,9 @@ static ak_val value_of(parser *ps, const char *d) {
 }
 
 ak_val ak_json_decode(const char *text, size_t len, const char *d, const ak_json_types *t) {
-	parser ps = {.s = text, .end = text + len, .t = t};
+	jshape_entry shapes[JSHAPE_SLOTS];
+	for (uint32_t i = 0; i < JSHAPE_SLOTS; i++) shapes[i].shape = NULL;
+	parser ps = {.s = text, .end = text + len, .t = t, .shapes = shapes};
 	ak_pieces_start_raw(&ps.pieces, text + len, 0, 0);
 	ak_val v = value(&ps, d);
 	ws(&ps);
@@ -1506,7 +1519,7 @@ ak_val ak_json_decode(const char *text, size_t len, const char *d, const ak_json
 			return (ak_val){0};
 		}
 		int line, col;
-		pos_of(&(parser){.s = text, .end = text + len}, ps.s, &line, &col);
+		pos_of(text, text + len, ps.s, &line, &col);
 		ak_throw_msg("json: %d:%d: %s", line, col, ps.msg);
 		return (ak_val){0};
 	}
@@ -1675,7 +1688,6 @@ static inline void nl(jout *o, int indent, uint32_t depth) {
 typedef struct {
 	const char *d;  // the container's descriptor: [T, <T, {T, S, E (a case with fields), (, mKV
 	void *o;        // the container
-	const jshape_entry *se;  // cached struct field metadata (for 'S' and '(')
 	uint32_t i;     // its next item
 	bool any;       // an item written
 	bool val;       // mKV: item i's key is written, its value next
@@ -1687,14 +1699,12 @@ typedef struct {
 	int indent;
 	AK_VEC(enc_open) open;
 	AK_VEC(void *) held;  // what types' own toJSON gave, written as their frames go, let go of at the end
-	jshape_entry shapes[JSHAPE_SLOTS];
+	jshape_entry *shapes;
 } encoder;
 
 static inline void open_(encoder *e, const char *d, void *o, const char *text, size_t n) {
 	j_bytes(&e->o, text, n);
-	const jshape_entry *se = NULL;
-	if ((*d == 'S' || *d == '(') && o) se = jshape_get(e->shapes, ((const ak_struct *)o)->shape);
-	ak_vec_push(&e->open, ((enc_open){d, o, se, 0, false, false}));
+	ak_vec_push(&e->open, ((enc_open){d, o, 0, false, false}));
 }
 
 // enc_value writes v whole if it's a scalar, else opens it: its items are
@@ -1908,21 +1918,24 @@ static void enc_step(encoder *e) {
 		ak_struct *s = o->o;
 		if (!s || o->i >= s->shape->nfields) {
 			done = true;
-		} else if (AK_LIKELY(o->se != NULL)) {
-			const jfield_info *fi = &o->se->f[o->i];
-			if (*o->d == 'S') {
-				key = fi->name;
-				keylen = fi->nlen;
-				key_plain = fi->plain;
-			}
-			id = fi->fd;
-			item = s->f[o->i++];
 		} else {
-			if (*o->d == 'S') {
-				key = s->shape->names ? s->shape->names[o->i] : "";
-				keylen = strlen(key);
+			// Look up on each field: encoding a nested struct may evict s's slot.
+			const jshape_entry *se = jshape_get(e->shapes, s->shape);
+			if (AK_LIKELY(se != NULL)) {
+				const jfield_info *fi = &se->f[o->i];
+				if (*o->d == 'S') {
+					key = fi->name;
+					keylen = fi->nlen;
+					key_plain = fi->plain;
+				}
+				id = fi->fd;
+			} else {
+				if (*o->d == 'S') {
+					key = s->shape->names ? s->shape->names[o->i] : "";
+					keylen = strlen(key);
+				}
+				id = ak_json_field_desc(s->shape, (int)o->i);
 			}
-			id = ak_json_field_desc(s->shape, (int)o->i);
 			item = s->f[o->i++];
 		}
 		break;
@@ -1997,10 +2010,13 @@ static void enc_step(encoder *e) {
 }
 
 ak_str *ak_json_encode(ak_val v, const char *d, const ak_json_types *t, int indent) {
+	jshape_entry shapes[JSHAPE_SLOTS];
+	for (uint32_t i = 0; i < JSHAPE_SLOTS; i++) shapes[i].shape = NULL;
 	encoder e = {0};
 	jout_init(&e.o);
 	e.t = t;
 	e.indent = indent;
+	e.shapes = shapes;
 	enc_value(&e, v, d);
 	while (e.open.len) enc_step(&e);
 	ak_vec_free(&e.open);
