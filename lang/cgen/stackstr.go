@@ -254,7 +254,13 @@ func (g *gen) holderStep(x insn, k int, s regset) (out regset, isMove, ok bool) 
 	held := func(r int) bool { return r != bc.None && r >= 0 && r < len(g.f.Kinds) && s.has(r) }
 	ws := writes(m, x)
 	if g.pl.skip[k] {
-		// Code that isn't written: nothing of it may name a holder.
+		// Code that isn't written: a skipped CLR of a borrowed register
+		// ends that register's alias cleanly; anything else naming a holder
+		// is rejected conservatively.
+		if name == "CLR" && held(a[0]) {
+			out.del(a[0])
+			return out, false, true
+		}
 		for _, r := range append(regs(m, x), ws...) {
 			if held(r) {
 				return nil, false, false
@@ -293,6 +299,13 @@ func (g *gen) holderStep(x insn, k int, s regset) (out regset, isMove, ok bool) 
 	if (name == "MOV" || name == "MOVR") && held(a[1]) {
 		if a[0] != a[1] {
 			out.add(a[0])
+		}
+		if name == "MOVR" && g.pl.moveIn[k] {
+			out.del(a[1])
+			return out, false, true
+		}
+		if name == "MOVR" && g.pl.borrow[k] {
+			return out, false, true
 		}
 		return out, name == "MOVR", true
 	}

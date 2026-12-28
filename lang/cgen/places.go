@@ -64,9 +64,11 @@ type plan struct {
 	direct map[int]bool
 	// moveOut: the IDX or GETF moves the value out of its place (the
 	// next instruction, which puts none there, is skipped); moveIn: the
-	// SETIDX, SETF or SETIF moves its register into the place (the next,
-	// its CLR, is skipped).
+	// SETIDX, SETF, SETIF or MOVR moves its source register (the next,
+	// its CLR, is skipped). moveRegs: registers moved directly into a
+	// NEWS/NEWE/NEWA constructor (their trailing CLRs are skipped).
 	moveOut, moveIn map[int]bool
+	moveRegs        map[int]map[int]bool
 	// virt: the registers some instruction borrows (v<r> declared).
 	virt map[int]bool
 	// changes: the IDXF reads a field of an element that a SETIF further
@@ -85,13 +87,40 @@ type plan struct {
 	// noOverflow: an ADDI, SUBI, MULI or their immediates' form that
 	// can't overflow (flow.go): unchecked.
 	noOverflow map[int]bool
+	// noZeroDiv: a DIVI or MODI whose divisor is proved positive (neither
+	// 0 nor -1); noNegShift: a SHL or SHR whose shift count is proved >= 0.
+	noZeroDiv, noNegShift map[int]bool
 }
 
 // srcPos are the operands of an instruction that a borrowed register
 // may be: read, never kept without a retain of its own.
 var srcPos = map[string][]int{
 	"GETF": {1}, "GETP": {1}, "IDX": {1}, "LEN": {1}, "ECASE": {1}, "ISNONE": {1}, "UNBOX": {1}, "MOVR": {1},
-	"IDXF": {1},
+	"IDXF": {1}, "JNONE": {0}, "JSOME": {0},
+}
+
+// pureReadIntrinsics are CALLB builtins that read ref arguments in place
+// without retaining, mutating, or throwing (handled inline by insn.go).
+var pureReadIntrinsics = map[string]bool{
+	"str.bytes_len": true, "str.equals": true, "str.compare": true,
+	"str.contains": true, "str.has_prefix": true, "str.has_suffix": true,
+	"os.put": true,
+}
+
+func isPureReadIntrinsic(m *bc.Module, in insn) bool {
+	if bc.Ops[in.op].Name != "CALLB" {
+		return false
+	}
+	a := in.args
+	if a[1] >= len(m.Builtins) {
+		return false
+	}
+	name := m.Builtins[a[1]]
+	if !pureReadIntrinsics[name] {
+		return false
+	}
+	it, ok := intrinsics[name]
+	return ok && a[3] == len(it.args)
 }
 
 // pathOps are the instructions a borrowed register's path may have:
@@ -220,10 +249,11 @@ func has(rs []int, r int) bool {
 
 // analyze plans f's places (ins, decoded; entries: the pcs control may
 // come in at besides falling or jumping there: handlers, resumptions).
-func analyze(m *bc.Module, f *bc.FuncDef, ins []insn, entries map[int]bool, stable []bool) *plan {
+func analyze(m *bc.Module, f *bc.FuncDef, ins []insn, entries map[int]bool, stable []bool, stableLen []int, borrowed []bool, bodies []body, mutMethods map[string]bool, allowCallBorrow bool) *plan {
 	pl := &plan{borrow: map[int]bool{}, inplace: map[int]bool{}, active: map[int][]int{}, skip: map[int]bool{},
-		direct: map[int]bool{}, moveOut: map[int]bool{}, moveIn: map[int]bool{}, virt: map[int]bool{},
-		unique: map[int]bool{}, inRange: map[int]bool{}, uniqueElem: map[int]bool{}, changes: map[int]bool{}, noOverflow: map[int]bool{}}
+		direct: map[int]bool{}, moveOut: map[int]bool{}, moveIn: map[int]bool{}, moveRegs: map[int]map[int]bool{}, virt: map[int]bool{},
+		unique: map[int]bool{}, inRange: map[int]bool{}, uniqueElem: map[int]bool{}, changes: map[int]bool{},
+		noOverflow: map[int]bool{}, noZeroDiv: map[int]bool{}, noNegShift: map[int]bool{}}
 	n := len(ins)
 	at := make(map[int]int, n) // pc → index
 	for k, in := range ins {
@@ -395,15 +425,21 @@ func analyze(m *bc.Module, f *bc.FuncDef, ins []insn, entries map[int]bool, stab
 			taken[k], taken[k1] = true, true
 		}
 	}
-	// Fields taken out (GETF, SETF of none), and puts back (SETIDX or
-	// SETF of a register, then its CLR).
+	// Fields taken out (GETF, SETF of none), puts back (SETIDX or SETF
+	// of a register, then its CLR), last-use MOVR + CLR moves, and
+	// constructor moves (NEWS/NEWE/NEWA followed by CLRs of their ref inputs).
+	isBorrowedParam := func(r int) bool { return r >= 0 && r < len(borrowed) && borrowed[r] }
 	for k := 0; k+1 < n; k++ {
-		if taken[k] || taken[k+1] || preds[k+1] != 1 {
+		if taken[k] {
 			continue
 		}
-		a, b := ins[k].args, ins[k+1].args
+		a := ins[k].args
 		switch name(k) {
 		case "GETF":
+			if taken[k+1] || preds[k+1] != 1 {
+				continue
+			}
+			b := ins[k+1].args
 			t, s, fi := a[0], a[1], a[2]
 			if t != bc.None && f.Kinds[t] == bc.KRef && t != s && name(k+1) == "SETF" && b[0] == s && b[1] == fi && isNone(b[2]) {
 				pl.moveOut[k] = true
@@ -411,14 +447,94 @@ func analyze(m *bc.Module, f *bc.FuncDef, ins []insn, entries map[int]bool, stab
 				taken[k], taken[k+1] = true, true
 			}
 		case "SETIDX", "SETF", "SETIF":
+			if taken[k+1] || preds[k+1] != 1 {
+				continue
+			}
+			b := ins[k+1].args
 			v := a[2]
 			if name(k) == "SETIF" {
 				v = a[3]
 			}
-			if f.Kinds[v] == bc.KRef && v != a[0] && (name(k) == "SETF" || v != a[1]) && name(k+1) == "CLR" && b[0] == v {
+			if f.Kinds[v] == bc.KRef && v != a[0] && (name(k) == "SETF" || v != a[1]) && !isBorrowedParam(v) && name(k+1) == "CLR" && b[0] == v {
 				pl.moveIn[k] = true
 				pl.skip[k+1] = true
 				taken[k], taken[k+1] = true, true
+			}
+		case "MOVR":
+			if taken[k+1] || preds[k+1] != 1 {
+				continue
+			}
+			b := ins[k+1].args
+			if a[0] != a[1] && !isBorrowedParam(a[1]) && name(k+1) == "CLR" && b[0] == a[1] {
+				pl.moveIn[k] = true
+				pl.skip[k+1] = true
+				taken[k], taken[k+1] = true, true
+			}
+		case "NEWS", "NEWE", "NEWA":
+			dst := a[0]
+			if dst == bc.None {
+				continue
+			}
+			var refRegs map[int]bool
+			switch name(k) {
+			case "NEWS":
+				sh := &m.Shapes[a[1]]
+				for i, fd := range sh.Fields {
+					r := a[2] + i
+					if fd.Kind == bc.KRef && r != dst && !isBorrowedParam(r) {
+						if refRegs == nil {
+							refRegs = map[int]bool{}
+						}
+						refRegs[r] = true
+					}
+				}
+			case "NEWE":
+				sh := &m.Shapes[a[1]]
+				if a[2] < len(sh.Cases) && len(sh.Cases[a[2]].Fields) > 0 {
+					for i, fd := range sh.Cases[a[2]].Fields {
+						r := a[3] + i
+						if fd.Kind == bc.KRef && r != dst && !isBorrowedParam(r) {
+							if refRegs == nil {
+								refRegs = map[int]bool{}
+							}
+							refRegs[r] = true
+						}
+					}
+				}
+			case "NEWA":
+				if bc.Kind(a[1]&0xf) == bc.KRef && a[4] > 0 {
+					for i := 0; i < a[4]; i++ {
+						r := a[3] + i
+						if r != dst && !isBorrowedParam(r) {
+							if refRegs == nil {
+								refRegs = map[int]bool{}
+							}
+							refRegs[r] = true
+						}
+					}
+				}
+			}
+			if len(refRegs) == 0 {
+				continue
+			}
+			var moved map[int]bool
+			for j := k + 1; j < n && preds[j] == 1 && !taken[j] && name(j) == "CLR"; j++ {
+				r := ins[j].args[0]
+				if r == dst {
+					break
+				}
+				if refRegs[r] {
+					if moved == nil {
+						moved = map[int]bool{}
+					}
+					moved[r] = true
+					pl.skip[j] = true
+					taken[j] = true
+				}
+			}
+			if len(moved) > 0 {
+				pl.moveRegs[k] = moved
+				taken[k] = true
 			}
 		}
 	}
@@ -430,18 +546,65 @@ func analyze(m *bc.Module, f *bc.FuncDef, ins []insn, entries map[int]bool, stab
 	borrowable := make([]bool, len(f.Kinds))
 	for _, in := range ins {
 		switch bc.Ops[in.op].Name {
-		case "IDX", "GETF", "GETP", "IDXF", "GGET":
+		case "IDX", "GETF", "GETP", "IDXF", "GGET", "MOVR":
 			if in.args[0] != bc.None {
 				borrowable[in.args[0]] = true
 			}
 		}
 	}
+	// Check whether instruction j is a non-mutating sync CALL or CALLI
+	// whose arguments are borrowed from the caller.
+	safeBorrowCall := func(j int) bool {
+		if !allowCallBorrow {
+			return false
+		}
+		in := ins[j]
+		a := in.args
+		switch name(j) {
+		case "CALL":
+			if a[1] >= len(m.Funcs) || a[1] >= len(bodies) || bodies[a[1]] != syncBody {
+				return false
+			}
+			callee := &m.Funcs[a[1]]
+			return callee.Flags&bc.FMut == 0 && int(callee.NParams) <= maxValueParams
+		case "CALLI":
+			if a[1] >= len(m.Strings) || mutMethods[m.Strings[a[1]]] {
+				return false
+			}
+			return a[3] <= maxValueParams
+		}
+		return false
+	}
+	// pureCallArg reports whether reg r in pureReadIntrinsic CALLB j is
+	// only read in its argument block (and not written unless it's dst).
+	pureIntrinsicOk := func(j, r int) bool {
+		in := ins[j]
+		a := in.args
+		it := intrinsics[m.Builtins[a[1]]]
+		if a[0] != bc.None && f.Kinds[a[0]] != it.ret {
+			return false
+		}
+		for i, k := range it.args {
+			if f.Kinds[a[2]+i] != k {
+				return false
+			}
+		}
+		return true
+	}
+	type actStep struct{ j, r int }
+	type handoff struct {
+		j      int
+		from   int
+		to     int
+		clrIdx int
+	}
+	ownedRoot := map[int]bool{}
 	for k := 0; k < n; k++ {
 		if taken[k] {
 			continue
 		}
 		nm := name(k)
-		if nm != "IDX" && nm != "GETF" && nm != "GETP" && nm != "IDXF" && nm != "GGET" {
+		if nm != "IDX" && nm != "GETF" && nm != "GETP" && nm != "IDXF" && nm != "GGET" && nm != "MOVR" {
 			continue
 		}
 		in := ins[k]
@@ -454,62 +617,136 @@ func analyze(m *bc.Module, f *bc.FuncDef, ins []insn, entries map[int]bool, stab
 			}
 			c = bc.None
 		}
-		if t == bc.None || f.Kinds[t] != bc.KRef || t == c || ((nm == "IDX" || nm == "IDXF") && t == in.args[2]) {
+		if t == bc.None || f.Kinds[t] != bc.KRef || t == c || ((nm == "IDX" || nm == "IDXF") && t == in.args[2]) || ownedRoot[t] {
 			continue
 		}
-		var path []int
-		end := -1 // the CLR that ends it, or the instruction that writes t
-		for j := next(k); j >= 0; j = next(j) {
+		// Does c own a reference (not itself borrowed) or come from a
+		// borrowed param / stable global?
+		cOwned := c == bc.None || !pl.virt[c]
+		rootSafe := c == bc.None || (!pl.virt[c] && (!borrowable[c] || isBorrowedParam(c)))
+		var steps []actStep
+		var hands []handoff
+		cur := t
+		end := -1 // the CLR that ends it, or the instruction that writes cur
+		usedOwnedRoot := false
+		j := next(k)
+		for j >= 0 {
 			nj := name(j)
-			if nj == "CLR" && ins[j].args[0] == t {
+			if pl.skip[j] {
+				j = next(j)
+				continue
+			}
+			if nj == "CLR" && ins[j].args[0] == cur {
 				end = j
 				break
+			}
+			// Allow handoff across a moveIn MOVR u, cur (followed by skipped CLR cur).
+			if nj == "MOVR" && pl.moveIn[j] && ins[j].args[1] == cur && ins[j].args[0] != cur && ins[j].args[0] != c && !ownedRoot[ins[j].args[0]] && !has(pl.active[j], ins[j].args[0]) && c != bc.None && rootSafe {
+				u := ins[j].args[0]
+				steps = append(steps, actStep{j, cur})
+				hands = append(hands, handoff{j: j, from: cur, to: u, clrIdx: j + 1})
+				cur = u
+				j = next(j)
+				continue
+			}
+			// Allow JNONE cur -> target: on taken branch cur is NULL, which
+			// matches r<cur>.p == NULL! Continue along the fallthrough edge.
+			if nj == "JNONE" && ins[j].args[0] == cur && j+1 < n && preds[j+1] == 1 && !taken[j] {
+				steps = append(steps, actStep{j, cur})
+				j = j + 1
+				continue
+			}
+			// Pure-read intrinsic CALLB (e.g. str.bytes_len, str.compare).
+			if isPureReadIntrinsic(m, ins[j]) && pureIntrinsicOk(j, cur) && !taken[j] {
+				a := ins[j].args
+				if a[0] == c {
+					break
+				}
+				steps = append(steps, actStep{j, cur})
+				if a[0] == cur {
+					end = j
+					break
+				}
+				j = next(j)
+				continue
+			}
+			// Non-mutating sync CALL / CALLI where cur is passed as a borrowed arg.
+			if cOwned && safeBorrowCall(j) && !taken[j] && nm != "MOVR" {
+				a := ins[j].args
+				if a[0] == c {
+					break
+				}
+				usedOwnedRoot = true
+				steps = append(steps, actStep{j, cur})
+				if a[0] == cur {
+					end = j
+					break
+				}
+				j = next(j)
+				continue
 			}
 			// A stable global's way may have anything (c none): nothing
 			// changes or frees it; what reads its register is checked
 			// below.
-			if !(c == bc.None || pathOps[nj] || callOps[nj] && !borrowable[c]) || taken[j] {
+			if !(c == bc.None || pathOps[nj] || callOps[nj] && cOwned) || taken[j] {
 				break
+			}
+			if callOps[nj] && c != bc.None {
+				usedOwnedRoot = true
 			}
 			ws := writes(m, ins[j])
 			rs := regs(m, ins[j])
 			if has(ws, c) || (has(rs, c) && !src(j, c)) {
 				break
 			}
-			if has(rs, t) && !src(j, t) {
+			if has(rs, cur) && !src(j, cur) {
 				break
 			}
 			if c == bc.None && (nj == "RET" || nj == "RET0") {
+				// A mut fn's receiver (r0) goes back to the caller on return:
+				// it must hold an owned reference, never a borrowed v0.
+				if cur == 0 && f.Flags&bc.FMut != 0 {
+					break
+				}
 				// A stable global's, to the function's end: its register,
 				// none, is let go of there as nothing.
 				end = j
 				break
 			}
-			if has(ws, t) {
-				// Written: its last read (if it reads t) is this one.
-				if has(rs, t) {
-					path = append(path, j)
+			if has(ws, cur) {
+				// Written: its last read (if it reads cur) is this one.
+				if has(rs, cur) {
+					steps = append(steps, actStep{j, cur})
 				}
 				end = j
 				break
 			}
-			path = append(path, j)
+			steps = append(steps, actStep{j, cur})
+			j = next(j)
 		}
 		if end < 0 {
 			continue
 		}
+		if usedOwnedRoot && c != bc.None {
+			ownedRoot[c] = true
+		}
 		pl.borrow[k] = true
 		pl.virt[t] = true
-		for _, j := range path {
-			pl.active[j] = append(pl.active[j], t)
+		for _, h := range hands {
+			pl.moveIn[h.j] = false
+			pl.borrow[h.j] = true
+			pl.virt[h.to] = true
 		}
-		if name(end) == "CLR" && ins[end].args[0] == t {
+		for _, st := range steps {
+			pl.active[st.j] = append(pl.active[st.j], st.r)
+		}
+		if name(end) == "CLR" && ins[end].args[0] == cur {
 			// Its register is none already: the CLR does nothing (and
 			// may be on another borrowed register's path).
 			pl.skip[end] = true
 		}
 	}
-	pl.flow(m, f, ins, next, entries)
+	pl.flow(m, f, ins, next, entries, stableLen)
 	return pl
 }
 

@@ -14,6 +14,19 @@
 #include <stdarg.h>
 #include <stdlib.h>
 
+#if !defined(__FILC__)
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define AK_CSV_SIMD_NEON 1
+#elif defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#define AK_CSV_SIMD_SSE2 1
+#elif defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#define AK_CSV_SIMD_WASM 1
+#endif
+#endif
+
 // json.c's: a shape's field's descriptor.
 extern const char *ak_json_field_desc(const ak_shape *s, int i);
 
@@ -113,6 +126,38 @@ static inline uint64_t bytes_eq(uint64_t x, uint64_t b) {
 }
 
 static const char *stop_at(const char *q, const char *end, uint8_t a) {
+#if defined(AK_CSV_SIMD_NEON)
+	uint8x16_t va = vdupq_n_u8(a), vnl = vdupq_n_u8('\n'), vcr = vdupq_n_u8('\r'), vqu = vdupq_n_u8('"');
+	while (end - q >= 16) {
+		uint8x16_t v = vld1q_u8((const uint8_t *)q);
+		uint8x16_t m = vorrq_u8(vorrq_u8(vceqq_u8(v, va), vceqq_u8(v, vnl)), vorrq_u8(vceqq_u8(v, vcr), vceqq_u8(v, vqu)));
+		if (AK_UNLIKELY(vmaxvq_u8(m) != 0)) {
+			uint64_t bits = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(m), 4)), 0);
+			return q + (__builtin_ctzll(bits) >> 2);
+		}
+		q += 16;
+	}
+#elif defined(AK_CSV_SIMD_SSE2)
+	__m128i va = _mm_set1_epi8((char)a), vnl = _mm_set1_epi8('\n'), vcr = _mm_set1_epi8('\r'), vqu = _mm_set1_epi8('"');
+	while (end - q >= 16) {
+		__m128i v = _mm_loadu_si128((const __m128i *)q);
+		__m128i m = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, va), _mm_cmpeq_epi8(v, vnl)),
+		                         _mm_or_si128(_mm_cmpeq_epi8(v, vcr), _mm_cmpeq_epi8(v, vqu)));
+		int bits = _mm_movemask_epi8(m);
+		if (AK_UNLIKELY(bits != 0)) return q + __builtin_ctz((unsigned)bits);
+		q += 16;
+	}
+#elif defined(AK_CSV_SIMD_WASM)
+	v128_t va = wasm_i8x16_splat((int8_t)a), vnl = wasm_i8x16_splat('\n'), vcr = wasm_i8x16_splat('\r'), vqu = wasm_i8x16_splat('"');
+	while (end - q >= 16) {
+		v128_t v = wasm_v128_load(q);
+		v128_t m = wasm_v128_or(wasm_v128_or(wasm_i8x16_eq(v, va), wasm_i8x16_eq(v, vnl)),
+		                        wasm_v128_or(wasm_i8x16_eq(v, vcr), wasm_i8x16_eq(v, vqu)));
+		int bits = wasm_i8x16_bitmask(m);
+		if (AK_UNLIKELY(bits != 0)) return q + __builtin_ctz((unsigned)bits);
+		q += 16;
+	}
+#endif
 	const uint64_t ba = 0x0101010101010101ull * a, nl = 0x0101010101010101ull * '\n', cr = 0x0101010101010101ull * '\r',
 	               qu = 0x0101010101010101ull * '"';
 	while (end - q >= 8) {
@@ -123,6 +168,49 @@ static const char *stop_at(const char *q, const char *end, uint8_t a) {
 		q += 8;
 	}
 	while (q < end && *q != (char)a && *q != '\n' && *q != '\r' && *q != '"') q++;
+	return q;
+}
+
+static const char *stop_at_quote(const char *q, const char *end) {
+#if defined(AK_CSV_SIMD_NEON)
+	uint8x16_t vqu = vdupq_n_u8('"'), vnl = vdupq_n_u8('\n'), vcr = vdupq_n_u8('\r');
+	while (end - q >= 16) {
+		uint8x16_t v = vld1q_u8((const uint8_t *)q);
+		uint8x16_t m = vorrq_u8(vceqq_u8(v, vqu), vorrq_u8(vceqq_u8(v, vnl), vceqq_u8(v, vcr)));
+		if (AK_UNLIKELY(vmaxvq_u8(m) != 0)) {
+			uint64_t bits = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(m), 4)), 0);
+			return q + (__builtin_ctzll(bits) >> 2);
+		}
+		q += 16;
+	}
+#elif defined(AK_CSV_SIMD_SSE2)
+	__m128i vqu = _mm_set1_epi8('"'), vnl = _mm_set1_epi8('\n'), vcr = _mm_set1_epi8('\r');
+	while (end - q >= 16) {
+		__m128i v = _mm_loadu_si128((const __m128i *)q);
+		__m128i m = _mm_or_si128(_mm_cmpeq_epi8(v, vqu), _mm_or_si128(_mm_cmpeq_epi8(v, vnl), _mm_cmpeq_epi8(v, vcr)));
+		int bits = _mm_movemask_epi8(m);
+		if (AK_UNLIKELY(bits != 0)) return q + __builtin_ctz((unsigned)bits);
+		q += 16;
+	}
+#elif defined(AK_CSV_SIMD_WASM)
+	v128_t vqu = wasm_i8x16_splat('"'), vnl = wasm_i8x16_splat('\n'), vcr = wasm_i8x16_splat('\r');
+	while (end - q >= 16) {
+		v128_t v = wasm_v128_load(q);
+		v128_t m = wasm_v128_or(wasm_i8x16_eq(v, vqu), wasm_v128_or(wasm_i8x16_eq(v, vnl), wasm_i8x16_eq(v, vcr)));
+		int bits = wasm_i8x16_bitmask(m);
+		if (AK_UNLIKELY(bits != 0)) return q + __builtin_ctz((unsigned)bits);
+		q += 16;
+	}
+#endif
+	const uint64_t qu = 0x0101010101010101ull * '"', nl = 0x0101010101010101ull * '\n', cr = 0x0101010101010101ull * '\r';
+	while (end - q >= 8) {
+		uint64_t w;
+		memcpy(&w, q, 8);
+		uint64_t m = bytes_eq(w, qu) | bytes_eq(w, nl) | bytes_eq(w, cr);
+		if (m) return q + (__builtin_ctzll(m) >> 3);
+		q += 8;
+	}
+	while (q < end && *q != '"' && *q != '\n' && *q != '\r') q++;
 	return q;
 }
 
@@ -202,21 +290,30 @@ static bool record(cr *r) {
                              : end_field(r, fline, fls, fstart, before, r->rec.len - before, true))
 		for (;;) {
 			const char *st = r->p;
-			while (r->p < r->end && *r->p != '"' && *r->p != '\n' && !(*r->p == '\r' && r->p + 1 < r->end && r->p[1] == '\n')) r->p++;
-			ak_buf_put(&r->rec, st, (size_t)(r->p - st));
+			const char *qu = stop_at_quote(r->p, r->end);
+			while (qu < r->end && *qu == '\r' && !(qu + 1 < r->end && qu[1] == '\n'))
+				qu = stop_at_quote(qu + 1, r->end);
+			r->p = qu;
+			if (!plain) ak_buf_put(&r->rec, st, (size_t)(r->p - st));
 			if (r->p >= r->end) {
 				r->open = true;
 				if (!r->lazy) {
 					cfail(r, fline, chars(fls, fstart) + 1, "a quoted field that doesn't end");
 					return false;
 				}
-				plain = false;
+				if (plain) {
+					ak_buf_put(&r->rec, qst, (size_t)(r->p - qst));
+					plain = false;
+				}
 				END_QUOTED(r->p);
 				return true;
 			}
 			if (*r->p != '"') {
 				// A line break in the field: kept, as \n.
-				plain = false;
+				if (plain) {
+					ak_buf_put(&r->rec, qst, (size_t)(r->p - qst));
+					plain = false;
+				}
 				ak_buf_u8(&r->rec, '\n');
 				r->p = past_eol(r, r->p);
 				r->line++;
@@ -225,7 +322,10 @@ static bool record(cr *r) {
 			}
 			const char *q = r->p++;
 			if (r->p < r->end && *r->p == '"') {
-				plain = false;
+				if (plain) {
+					ak_buf_put(&r->rec, qst, (size_t)(q - qst));
+					plain = false;
+				}
 				ak_buf_u8(&r->rec, '"');
 				r->p++;
 			} else if (at(r, r->p, r->sep, r->seplen)) {
@@ -238,7 +338,10 @@ static bool record(cr *r) {
 				r->line++;
 				return true;
 			} else if (r->lazy) {
-				plain = false;
+				if (plain) {
+					ak_buf_put(&r->rec, qst, (size_t)(q - qst));
+					plain = false;
+				}
 				ak_buf_u8(&r->rec, '"');
 			} else {
 				cfail(r, r->line, chars(ls, q) + 1, "a \" in a quoted field must be doubled (\"a\"\"b\")");
@@ -283,8 +386,8 @@ static void cache_clear(colcache *c) {
 	}
 }
 
-static ak_str *cached_str(colcache *c, const char *s, size_t n) {
-	if (!c || c->off || n > CACHE_MAX) return ak_str_new(s, n);
+static ak_str *cached_str(ak_pieces *pc, colcache *c, const char *s, size_t n, bool in_src) {
+	if (!c || c->off || n > CACHE_MAX) return in_src ? ak_piece(pc, s, n) : ak_piece_slow(pc, s, n);
 	uint64_t a = 0, b = 0;
 	memcpy(&a, s, n < 8 ? n : 8);
 	if (n > 8) memcpy(&b, s + n - 8, 8);
@@ -295,7 +398,7 @@ static ak_str *cached_str(colcache *c, const char *s, size_t n) {
 		c->hits++;
 		return ak_retain(x);
 	}
-	x = ak_str_new(s, n);
+	x = in_src ? ak_piece(pc, s, n) : ak_piece_slow(pc, s, n);
 	if (c->s[h]) ak_release(c->s[h]);
 	c->s[h] = ak_retain(x);
 	if (c->tries == CACHE_TRIAL && c->hits < CACHE_TRIAL / 4) {
@@ -594,6 +697,12 @@ static ak_val read_fn(ak_val *args, uint32_t nargs) {
 	char why[300];
 	colcache *caches = NULL;
 	uint32_t ncaches = 0;
+	ak_pieces pieces;
+	ak_pieces_start(&pieces, STR(0), 0);
+	const char *ed = !sh ? d + 1 : NULL;
+	ak_kind ek = ed ? ak_desc_arr_kind(ed, kind_of(ed)) : AK_K_REF;
+	const ak_shape *esh = ed ? shape_named(t, ed) : NULL;
+	bool ed_str = ed && *ed == 's';
 	while (record(&r)) {
 		uint32_t nf = r.flds.len;
 		if (!flexible) {
@@ -622,15 +731,25 @@ static ak_val read_fn(ak_val *args, uint32_t nargs) {
 			continue;
 		}
 		if (!sh) {
-			const char *ed = d + 1;
-			ak_arr *row = ak_arr_new(ak_desc_arr_kind(ed, kind_of(ed)), shape_named(t, ed), nf);
-			if (*ed == 's') row->h.flags = 1;
+			if (ed_str) {
+				ak_arr *row = ak_arr_new_raw(ek, esh, nf);
+				row->h.flags = 1;
+				ak_val *rv = ak_arr_vals(row);
+				for (uint32_t c = 0; c < nf; c++) {
+					size_t n;
+					const char *s = field(&r, c, &n);
+					rv[c].p = cached_str(&pieces, cache_for(&caches, &ncaches, c), s, n, !r.flds.data[c].in_rec);
+				}
+				row->len = nf;
+				ak_arr_push(&out, (ak_val){.p = row});
+				continue;
+			}
+			ak_arr *row = ak_arr_new(ek, esh, nf);
 			for (uint32_t c = 0; c < nf && !r.failed; c++) {
 				size_t n;
 				const char *s = field(&r, c, &n);
 				ak_val v;
-				if (*ed == 's') ak_arr_push(&row, (ak_val){.p = cached_str(cache_for(&caches, &ncaches, c), s, n)});
-				else if (!cell(s, n, ed, t, &v, why, sizeof why)) cfail(&r, r.flds.data[c].line, col_of(&r, c), "%s", why);
+				if (!cell(s, n, ed, t, &v, why, sizeof why)) cfail(&r, r.flds.data[c].line, col_of(&r, c), "%s", why);
 				else ak_arr_push(&row, v);
 			}
 			if (r.failed) {
@@ -648,9 +767,10 @@ static ak_val read_fn(ak_val *args, uint32_t nargs) {
 				continue;
 			}
 			size_t n;
-			const char *s = field(&r, (uint32_t)colof[i], &n);
-			if (*fd == 's') o->f[i].p = cached_str(cache_for(&caches, &ncaches, i), s, n);
-			else if (!cell(s, n, fd, t, &o->f[i], why, sizeof why)) cfail(&r, r.flds.data[colof[i]].line, col_of(&r, (uint32_t)colof[i]), "%s: %s", sh->names[i], why);
+			uint32_t ci = (uint32_t)colof[i];
+			const char *s = field(&r, ci, &n);
+			if (*fd == 's') o->f[i].p = cached_str(&pieces, cache_for(&caches, &ncaches, i), s, n, !r.flds.data[ci].in_rec);
+			else if (!cell(s, n, fd, t, &o->f[i], why, sizeof why)) cfail(&r, r.flds.data[ci].line, col_of(&r, ci), "%s: %s", sh->names[i], why);
 		}
 		if (r.failed) {
 			ak_release(o);
@@ -658,6 +778,7 @@ static ak_val read_fn(ak_val *args, uint32_t nargs) {
 		}
 		ak_arr_push(&out, (ak_val){.p = o});
 	}
+	ak_pieces_end(&pieces);
 	ak_free(colof);
 	for (uint32_t c = 0; c < ncaches; c++) cache_clear(&caches[c]);
 	ak_free(caches);
@@ -699,8 +820,17 @@ typedef struct {
 static void put(cw *w, bool first, const char *s, size_t n) {
 	if (!first) ak_buf_put(&w->b, w->sep, w->seplen);
 	bool quote = n == 2 && s[0] == '\\' && s[1] == '.';
-	for (size_t i = 0; i < n && !quote; i++)
-		if (s[i] == '"' || s[i] == '\n' || s[i] == '\r' || (w->seplen && i + w->seplen <= n && memcmp(s + i, w->sep, w->seplen) == 0)) quote = true;
+	if (!quote && n) {
+		if (AK_LIKELY(w->seplen == 1)) {
+			quote = stop_at(s, s + n, (uint8_t)w->sep[0]) != s + n;
+		} else {
+			for (size_t i = 0; i < n; i++)
+				if (s[i] == '"' || s[i] == '\n' || s[i] == '\r' || (w->seplen && i + w->seplen <= n && memcmp(s + i, w->sep, w->seplen) == 0)) {
+					quote = true;
+					break;
+				}
+		}
+	}
 	if (!quote && n) {
 		size_t k;
 		cr r = {.src = s, .end = s + n};
@@ -736,36 +866,49 @@ static void put_value(cw *w, bool first, ak_val v, const char *d, const ak_json_
 		if (kind_of(d + 1) != AK_K_REF) v = ((ak_box *)v.p)->v;
 		d++;
 	}
-	ak_str *s = NULL;
 	switch (*d) {
 	case 's': {
 		ak_str *x = v.p;
 		put(w, first, x ? x->data : "", x ? x->len : 0);
 		return;
 	}
-	case 'i': s = ak_str_from_int(v.i); break;
+	case 'i': {
+		char buf[24];
+		char *p = ak_int_digits(v.i, buf + sizeof buf);
+		put(w, first, p, (size_t)(buf + sizeof buf - p));
+		return;
+	}
 	case 'n': {
 		char buf[66];
-		s = ak_str_new(buf, (size_t)ak_int_text(buf, v.i, d[1] - '0', 10));
-		break;
+		int len = ak_int_text(buf, v.i, d[1] - '0', 10);
+		put(w, first, buf, (size_t)len);
+		return;
 	}
-	case 'f': s = ak_str_from_float(v.f); break;
-	case 'b': s = ak_str_c(v.i ? "true" : "false"); break;
+	case 'f': {
+		char buf[48];
+		int len = ak_float_text(buf, v.f);
+		put(w, first, buf, (size_t)len);
+		return;
+	}
+	case 'b':
+		put(w, first, v.i ? "true" : "false", v.i ? 4 : 5);
+		return;
 	case 'E': {
 		ak_enum *en = v.p;
 		const ak_case *c = &en->shape->cases[ak_enum_case(en)];
-		if (c->nfields == 0) s = ak_str_c(c->name);
+		if (c->nfields == 0) {
+			put(w, first, c->name, strlen(c->name));
+			return;
+		}
 		break;
 	}
 	}
-	if (!s) {
-		s = ak_json_encode(v, d, t, 0);
-		// An enum stored as an int writes its case's name: a JSON string.
-		if (*d == 'e' && s->len >= 2 && s->data[0] == '"') {
-			ak_str *u = ak_str_new(s->data + 1, s->len - 2);
-			ak_release(s);
-			s = u;
-		}
+	ak_str *s = ak_json_encode(v, d, t, 0);
+	// An enum stored as an int writes its case's name: a JSON string.
+	if (*d == 'e' && s->len >= 2 && s->data[0] == '"') {
+		put(w, first, s->data + 1, s->len - 2);
+		ak_release(s);
+		return;
 	}
 	put(w, first, s->data, s->len);
 	ak_release(s);

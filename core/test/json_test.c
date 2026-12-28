@@ -697,3 +697,87 @@ TEST(json_value_direct) {
 	CHECK_EQ_INT(ak_obj_live, live);
 	ak_shape_call = saved;
 }
+
+// Nested structs whose shapes exceed the per-pass shape cache must not
+// corrupt outer structs' field metadata when decoding or encoding.
+static const uint8_t inner_kinds[] = {AK_K_INT, AK_K_REF};
+static const char *const inner_names[] = {"val\0i", "tag\0s"};
+static const ak_shape inner_shapes[12] = {
+	{.name = "In0", .nfields = 2, .kinds = inner_kinds, .names = inner_names},
+	{.name = "In1", .nfields = 2, .kinds = inner_kinds, .names = inner_names},
+	{.name = "In2", .nfields = 2, .kinds = inner_kinds, .names = inner_names},
+	{.name = "In3", .nfields = 2, .kinds = inner_kinds, .names = inner_names},
+	{.name = "In4", .nfields = 2, .kinds = inner_kinds, .names = inner_names},
+	{.name = "In5", .nfields = 2, .kinds = inner_kinds, .names = inner_names},
+	{.name = "In6", .nfields = 2, .kinds = inner_kinds, .names = inner_names},
+	{.name = "In7", .nfields = 2, .kinds = inner_kinds, .names = inner_names},
+	{.name = "In8", .nfields = 2, .kinds = inner_kinds, .names = inner_names},
+	{.name = "In9", .nfields = 2, .kinds = inner_kinds, .names = inner_names},
+	{.name = "In10", .nfields = 2, .kinds = inner_kinds, .names = inner_names},
+	{.name = "In11", .nfields = 2, .kinds = inner_kinds, .names = inner_names},
+};
+static const uint8_t outer_kinds[] = {
+	AK_K_REF, AK_K_REF, AK_K_REF, AK_K_REF, AK_K_REF, AK_K_REF,
+	AK_K_REF, AK_K_REF, AK_K_REF, AK_K_REF, AK_K_REF, AK_K_REF,
+	AK_K_REF, AK_K_REF,
+};
+static const char *const outer_names[] = {
+	"f0\0SIn0;", "f1\0SIn1;", "f2\0SIn2;", "f3\0SIn3;", "f4\0SIn4;", "f5\0SIn5;",
+	"f6\0SIn6;", "f7\0SIn7;", "f8\0SIn8;", "f9\0SIn9;", "f10\0SIn10;", "f11\0SIn11;",
+	"after\0s", "missing\0[s",
+};
+static const ak_shape outer_shape = {.name = "Outer", .nfields = 14, .kinds = outer_kinds, .names = outer_names};
+
+static const ak_shape *shape_nested(void *ctx, const char *name, size_t n) {
+	if (n == 5 && memcmp(name, "Outer", 5) == 0) return &outer_shape;
+	if (n >= 3 && memcmp(name, "In", 2) == 0) {
+		int idx = 0;
+		for (size_t i = 2; i < n; i++) {
+			if (name[i] < '0' || name[i] > '9') return shape(ctx, name, n);
+			idx = idx * 10 + (name[i] - '0');
+		}
+		if (idx >= 0 && idx < 12) return &inner_shapes[idx];
+	}
+	return shape(ctx, name, n);
+}
+
+TEST(nested_shape_cache_eviction) {
+	ak_json_types nt = {shape_nested, cases, NULL};
+	int64_t live = ak_obj_live;
+	const char *src =
+		"{"
+		"\"f0\":{\"val\":0,\"tag\":\"a\"},\"f1\":{\"val\":1,\"tag\":\"b\"},"
+		"\"f2\":{\"val\":2,\"tag\":\"c\"},\"f3\":{\"val\":3,\"tag\":\"d\"},"
+		"\"f4\":{\"val\":4,\"tag\":\"e\"},\"f5\":{\"val\":5,\"tag\":\"f\"},"
+		"\"f6\":{\"val\":6,\"tag\":\"g\"},\"f7\":{\"val\":7,\"tag\":\"h\"},"
+		"\"f8\":{\"val\":8,\"tag\":\"i\"},\"f9\":{\"val\":9,\"tag\":\"j\"},"
+		"\"f10\":{\"val\":10,\"tag\":\"k\"},\"f11\":{\"val\":11,\"tag\":\"l\"},"
+		"\"after\":\"tail\""
+		"}";
+	ak_val v = ak_json_decode(src, strlen(src), "SOuter;", &nt);
+	REQUIRE(!ak_error_pending());
+	ak_struct *o = v.p;
+	for (int i = 0; i < 12; i++) {
+		ak_struct *in = o->f[i].p;
+		REQUIRE(in != NULL);
+		CHECK_EQ_INT(in->f[0].i, i);
+	}
+	CHECK_EQ_STR(((ak_str *)o->f[12].p)->data, "tail");
+	CHECK_EQ_INT(((ak_arr *)o->f[13].p)->len, 0);
+
+	ak_str *enc = ak_json_encode(v, "SOuter;", &nt, 0);
+	const char *want =
+		"{"
+		"\"f0\":{\"val\":0,\"tag\":\"a\"},\"f1\":{\"val\":1,\"tag\":\"b\"},"
+		"\"f2\":{\"val\":2,\"tag\":\"c\"},\"f3\":{\"val\":3,\"tag\":\"d\"},"
+		"\"f4\":{\"val\":4,\"tag\":\"e\"},\"f5\":{\"val\":5,\"tag\":\"f\"},"
+		"\"f6\":{\"val\":6,\"tag\":\"g\"},\"f7\":{\"val\":7,\"tag\":\"h\"},"
+		"\"f8\":{\"val\":8,\"tag\":\"i\"},\"f9\":{\"val\":9,\"tag\":\"j\"},"
+		"\"f10\":{\"val\":10,\"tag\":\"k\"},\"f11\":{\"val\":11,\"tag\":\"l\"},"
+		"\"after\":\"tail\",\"missing\":[]"
+		"}";
+	CHECK_EQ_STR(enc->data, want);
+	ak_release(enc);
+	ak_release(v.p);
+	CHECK_EQ_INT(ak_obj_live, live);
+}

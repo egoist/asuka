@@ -61,21 +61,38 @@ type facts struct {
 	rng    map[pair]bool // {c, i}: i in c's range
 	elem   map[pair]bool // {c, i}: c's element at i unique
 	nonneg map[int]bool
+	pos    map[int]bool  // x > 0 (x >= 1)
 	lt     map[pair]bool // {a, b}: a < b
+	le     map[pair]bool // {a, b}: a <= b
 	ln     map[pair]bool // {n, c}: n is c's length
 	eqlen  map[pair]bool // {c, d} (and {d, c}): arrays as long (a copy)
-	// cmp: a bool register's comparison, a < b (LTI's), for the jumps on
-	// it; sum: an int register's value as another's plus a constant
-	// (ADDIS, ADDIK), so that two registers computed alike are known
-	// alike.
-	cmp map[int]pair
-	sum map[int]pair
+	// cmp: a bool register's comparison, a < b (LTI's), cmpLe: a <= b
+	// (LEI's), for the jumps on them; sum: an int register's value as
+	// another's plus a constant (ADDIS, ADDIK), so that two registers
+	// computed alike are known alike.
+	cmp   map[int]pair
+	cmpLe map[int]pair
+	sum   map[int]pair
 	// mag: an int register known |x| < 2^mag[x].
 	mag map[int]int
+	// ub: an int register known x < ub[x] (strict constant upper bound).
+	ub map[int]int64
+	// kval: an int register with exact known constant value.
+	kval map[int]int64
+	// clen: an array register whose length is known to be exactly clen[c].
+	clen map[int]int64
+	// seqLen: a Seq created by seq.repeat(_, count, _) whose length is reg count.
+	seqLen map[int]int
 }
 
 func newFacts() *facts {
-	return &facts{uniq: map[int]bool{}, rng: map[pair]bool{}, elem: map[pair]bool{}, nonneg: map[int]bool{}, lt: map[pair]bool{}, ln: map[pair]bool{}, eqlen: map[pair]bool{}, cmp: map[int]pair{}, sum: map[int]pair{}, mag: map[int]int{}}
+	return &facts{
+		uniq: map[int]bool{}, rng: map[pair]bool{}, elem: map[pair]bool{},
+		nonneg: map[int]bool{}, pos: map[int]bool{},
+		lt: map[pair]bool{}, le: map[pair]bool{}, ln: map[pair]bool{}, eqlen: map[pair]bool{},
+		cmp: map[int]pair{}, cmpLe: map[int]pair{}, sum: map[int]pair{},
+		mag: map[int]int{}, ub: map[int]int64{}, kval: map[int]int64{}, clen: map[int]int64{}, seqLen: map[int]int{},
+	}
 }
 
 func (s *facts) copy() *facts {
@@ -92,8 +109,14 @@ func (s *facts) copy() *facts {
 	for k := range s.nonneg {
 		t.nonneg[k] = true
 	}
+	for k := range s.pos {
+		t.pos[k] = true
+	}
 	for k := range s.lt {
 		t.lt[k] = true
+	}
+	for k := range s.le {
+		t.le[k] = true
 	}
 	for k := range s.ln {
 		t.ln[k] = true
@@ -104,11 +127,26 @@ func (s *facts) copy() *facts {
 	for k, v := range s.cmp {
 		t.cmp[k] = v
 	}
+	for k, v := range s.cmpLe {
+		t.cmpLe[k] = v
+	}
 	for k, v := range s.sum {
 		t.sum[k] = v
 	}
 	for k, v := range s.mag {
 		t.mag[k] = v
+	}
+	for k, v := range s.ub {
+		t.ub[k] = v
+	}
+	for k, v := range s.kval {
+		t.kval[k] = v
+	}
+	for k, v := range s.clen {
+		t.clen[k] = v
+	}
+	for k, v := range s.seqLen {
+		t.seqLen[k] = v
 	}
 	return t
 }
@@ -116,13 +154,15 @@ func (s *facts) copy() *facts {
 // meet keeps what both know; whether s changed.
 func (s *facts) meet(t *facts) bool {
 	changed := false
-	for k := range s.uniq {
-		if !t.uniq[k] {
-			delete(s.uniq, k)
-			changed = true
+	for _, b := range []struct{ a, b map[int]bool }{{s.uniq, t.uniq}, {s.nonneg, t.nonneg}, {s.pos, t.pos}} {
+		for k := range b.a {
+			if !b.b[k] {
+				delete(b.a, k)
+				changed = true
+			}
 		}
 	}
-	for _, p := range []struct{ a, b map[pair]bool }{{s.rng, t.rng}, {s.elem, t.elem}, {s.lt, t.lt}, {s.ln, t.ln}, {s.eqlen, t.eqlen}} {
+	for _, p := range []struct{ a, b map[pair]bool }{{s.rng, t.rng}, {s.elem, t.elem}, {s.lt, t.lt}, {s.le, t.le}, {s.ln, t.ln}, {s.eqlen, t.eqlen}} {
 		for k := range p.a {
 			if !p.b[k] {
 				delete(p.a, k)
@@ -130,18 +170,39 @@ func (s *facts) meet(t *facts) bool {
 			}
 		}
 	}
-	for k := range s.nonneg {
-		if !t.nonneg[k] {
-			delete(s.nonneg, k)
-			changed = true
-		}
-	}
-	for _, p := range []struct{ a, b map[int]pair }{{s.cmp, t.cmp}, {s.sum, t.sum}} {
+	for _, p := range []struct{ a, b map[int]pair }{{s.cmp, t.cmp}, {s.cmpLe, t.cmpLe}, {s.sum, t.sum}} {
 		for k, v := range p.a {
 			if w, ok := p.b[k]; !ok || w != v {
 				delete(p.a, k)
 				changed = true
 			}
+		}
+	}
+	for k, v := range s.kval {
+		if w, ok := t.kval[k]; !ok || w != v {
+			delete(s.kval, k)
+			changed = true
+		}
+	}
+	for k, v := range s.clen {
+		if w, ok := t.clen[k]; !ok || w != v {
+			delete(s.clen, k)
+			changed = true
+		}
+	}
+	for k, v := range s.seqLen {
+		if w, ok := t.seqLen[k]; !ok || w != v {
+			delete(s.seqLen, k)
+			changed = true
+		}
+	}
+	for k, v := range s.ub {
+		if w, ok := t.ub[k]; !ok {
+			delete(s.ub, k)
+			changed = true
+		} else if w > v {
+			s.ub[k] = w
+			changed = true
 		}
 	}
 	// A magnitude the other way has larger is widened: to an index's (a
@@ -162,6 +223,25 @@ func (s *facts) meet(t *facts) bool {
 	return changed
 }
 
+func (s *facts) tightenUb(r int, u int64) {
+	if cur, ok := s.ub[r]; !ok || u < cur {
+		s.ub[r] = u
+	}
+}
+
+// isLen reports whether n is known to be c's length (directly or via eqlen).
+func (s *facts) isLen(n, c int) bool {
+	if s.ln[pair{n, c}] {
+		return true
+	}
+	for q := range s.eqlen {
+		if q.c == c && s.ln[pair{n, q.i}] {
+			return true
+		}
+	}
+	return false
+}
+
 // inRange reports whether i is known in c's range.
 func (s *facts) inRange(c, i int) bool {
 	if s.rng[pair{c, i}] {
@@ -170,15 +250,23 @@ func (s *facts) inRange(c, i int) bool {
 	if !s.nonneg[i] {
 		return false
 	}
+	if u, ok := s.ub[i]; ok {
+		if l, ok2 := s.clen[c]; ok2 && u <= l {
+			return true
+		}
+	}
 	for p := range s.lt {
+		if p.c == i && s.isLen(p.i, c) {
+			return true
+		}
+	}
+	// Difference/order bridge: i <= b (or i < b) and b < n == len(c).
+	for p := range s.le {
 		if p.c != i {
 			continue
 		}
-		if s.ln[pair{p.i, c}] {
-			return true
-		}
-		for q := range s.eqlen {
-			if q.c == c && s.ln[pair{p.i, q.i}] {
+		for q := range s.lt {
+			if q.c == p.i && s.isLen(q.i, c) {
 				return true
 			}
 		}
@@ -189,9 +277,21 @@ func (s *facts) inRange(c, i int) bool {
 // below reports whether a is known less than some int (so a + 1 doesn't
 // wrap).
 func (s *facts) below(a int) bool {
+	if _, ok := s.ub[a]; ok {
+		return true
+	}
 	for p := range s.lt {
 		if p.c == a {
 			return true
+		}
+	}
+	for p := range s.le {
+		if p.c == a {
+			for q := range s.lt {
+				if q.c == p.i {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -201,8 +301,18 @@ func (s *facts) below(a int) bool {
 func (s *facts) forget(r int) {
 	delete(s.uniq, r)
 	delete(s.nonneg, r)
+	delete(s.pos, r)
 	delete(s.mag, r)
-	for _, m := range []map[pair]bool{s.rng, s.elem, s.lt, s.ln, s.eqlen} {
+	delete(s.ub, r)
+	delete(s.kval, r)
+	delete(s.clen, r)
+	delete(s.seqLen, r)
+	for k, v := range s.seqLen {
+		if v == r {
+			delete(s.seqLen, k)
+		}
+	}
+	for _, m := range []map[pair]bool{s.rng, s.elem, s.lt, s.le, s.ln, s.eqlen} {
 		for p := range m {
 			if p.c == r || p.i == r {
 				delete(m, p)
@@ -212,6 +322,11 @@ func (s *facts) forget(r int) {
 	for k, p := range s.cmp {
 		if k == r || p.c == r || p.i == r {
 			delete(s.cmp, k)
+		}
+	}
+	for k, p := range s.cmpLe {
+		if k == r || p.c == r || p.i == r {
+			delete(s.cmpLe, k)
 		}
 	}
 	for k, p := range s.sum {
@@ -265,7 +380,7 @@ func (h *hoist) apply(s *facts) []pair {
 // instructions next doesn't reach, through next) and records what each
 // array instruction may leave out (plan.unique, inRange, uniqueElem) and
 // the loops' hoists (plan.hoists).
-func (pl *plan) flow(m *bc.Module, fd *bc.FuncDef, ins []insn, next func(int) int, entries map[int]bool) {
+func (pl *plan) flow(m *bc.Module, fd *bc.FuncDef, ins []insn, next func(int) int, entries map[int]bool, stableLen []int) {
 	n := len(ins)
 	at := make(map[int]int, n)
 	for k, in := range ins {
@@ -439,37 +554,99 @@ func (pl *plan) flow(m *bc.Module, fd *bc.FuncDef, ins []insn, next func(int) in
 				}
 			}
 		}
-		lt := func(x, y int) func(*facts) { return func(s *facts) { s.lt[pair{x, y}] = true } }
-		nonneg := func(x int) func(*facts) { return func(s *facts) { s.nonneg[x] = true } }
+		lt := func(x, y int) func(*facts) {
+			return func(s *facts) {
+				s.lt[pair{x, y}] = true
+				s.le[pair{x, y}] = true
+				if v, ok := s.kval[y]; ok {
+					s.tightenUb(x, v)
+				} else if u, ok := s.ub[y]; ok {
+					s.tightenUb(x, u-1)
+				}
+			}
+		}
+		le := func(x, y int) func(*facts) {
+			return func(s *facts) {
+				s.le[pair{x, y}] = true
+				if u, ok := s.ub[y]; ok {
+					s.tightenUb(x, u)
+				}
+			}
+		}
+		eq := func(x, y int) func(*facts) {
+			return func(s *facts) {
+				s.le[pair{x, y}] = true
+				s.le[pair{y, x}] = true
+				if u, ok := s.ub[y]; ok {
+					s.tightenUb(x, u)
+				}
+				if u, ok := s.ub[x]; ok {
+					s.tightenUb(y, u)
+				}
+			}
+		}
+		geImm := func(x int, k int64) func(*facts) {
+			return func(s *facts) {
+				if k >= 0 {
+					s.nonneg[x] = true
+				}
+				if k > 0 {
+					s.pos[x] = true
+				}
+			}
+		}
+		ltImm := func(x int, k int64) func(*facts) {
+			return func(s *facts) { s.tightenUb(x, k) }
+		}
 		var taken, fall func(*facts)
 		switch name(k) {
 		case "JT":
 			if p, ok := out.cmp[a[0]]; ok {
 				taken = lt(p.c, p.i)
+				fall = le(p.i, p.c)
+			} else if p, ok := out.cmpLe[a[0]]; ok {
+				taken = le(p.c, p.i)
+				fall = lt(p.i, p.c)
 			}
 		case "JF":
 			if p, ok := out.cmp[a[0]]; ok {
+				taken = le(p.i, p.c)
 				fall = lt(p.c, p.i)
+			} else if p, ok := out.cmpLe[a[0]]; ok {
+				taken = lt(p.i, p.c)
+				fall = le(p.c, p.i)
 			}
 		case "JLTI":
 			taken = lt(a[0], a[1])
+			fall = le(a[1], a[0])
 		case "JLEI":
+			taken = le(a[0], a[1])
 			fall = lt(a[1], a[0])
+		case "JEQI":
+			taken = eq(a[0], a[1])
 		case "JGEIS":
-			if imm(in, 1) >= 0 {
-				taken = nonneg(a[0])
+			k := int64(imm(in, 1))
+			if k >= 0 {
+				taken = geImm(a[0], k)
 			}
+			fall = ltImm(a[0], k)
 		case "JGTIS":
-			if imm(in, 1) >= -1 {
-				taken = nonneg(a[0])
+			k := int64(imm(in, 1))
+			if k >= -1 {
+				taken = geImm(a[0], k+1)
 			}
+			fall = ltImm(a[0], k+1)
 		case "JLTIS":
-			if imm(in, 1) >= 0 {
-				fall = nonneg(a[0])
+			k := int64(imm(in, 1))
+			taken = ltImm(a[0], k)
+			if k >= 0 {
+				fall = geImm(a[0], k)
 			}
 		case "JLEIS":
-			if imm(in, 1) >= -1 {
-				fall = nonneg(a[0])
+			k := int64(imm(in, 1))
+			taken = ltImm(a[0], k+1)
+			if k >= -1 {
+				fall = geImm(a[0], k+1)
 			}
 		}
 		if target >= 0 {
@@ -496,7 +673,7 @@ func (pl *plan) flow(m *bc.Module, fd *bc.FuncDef, ins []insn, next func(int) in
 		s := in[p].copy()
 		path := paths[p]
 		for _, k := range path {
-			pl.step(m, fd, ins, k, s, false)
+			pl.step(m, fd, ins, k, s, false, stableLen)
 		}
 		for _, e := range succs(path[len(path)-1], s) {
 			q := pathOf[e.to]
@@ -530,7 +707,7 @@ func (pl *plan) flow(m *bc.Module, fd *bc.FuncDef, ins []insn, next func(int) in
 			s = s.copy()
 		}
 		for _, k := range path {
-			pl.step(m, fd, ins, k, s, true)
+			pl.step(m, fd, ins, k, s, true, stableLen)
 		}
 	}
 	// The hoists' elements made unique where they're known in range on
@@ -545,7 +722,7 @@ func (pl *plan) flow(m *bc.Module, fd *bc.FuncDef, ins []insn, next func(int) in
 			}
 			s = in[p].copy()
 			for _, k := range path {
-				pl.step(m, fd, ins, k, s, false)
+				pl.step(m, fd, ins, k, s, false, stableLen)
 			}
 			for _, e := range succs(k0-1, s) {
 				if e.to == k0 && e.fact != nil {
@@ -563,7 +740,7 @@ func (pl *plan) flow(m *bc.Module, fd *bc.FuncDef, ins []insn, next func(int) in
 
 // step is what instruction k does to the facts s (and with record, what
 // it may leave out because of them, into the plan).
-func (pl *plan) step(m *bc.Module, fd *bc.FuncDef, ins []insn, k int, s *facts, record bool) {
+func (pl *plan) step(m *bc.Module, fd *bc.FuncDef, ins []insn, k int, s *facts, record bool, stableLen []int) {
 	if pl.skip[k] {
 		return
 	}
@@ -596,14 +773,20 @@ func (pl *plan) step(m *bc.Module, fd *bc.FuncDef, ins []insn, k int, s *facts, 
 			pl.noOverflow[k] = imm(in, 2) == 1 && s.below(a[1]) || magOf(m, nm, s, in) >= 0
 		case "ADDI", "SUBI", "MULI", "SUBIS", "MULIS":
 			pl.noOverflow[k] = magOf(m, nm, s, in) >= 0
+		case "DIVI", "MODI":
+			pl.noZeroDiv[k] = s.pos[a[2]]
+		case "SHL", "SHR":
+			pl.noNegShift[k] = s.nonneg[a[2]]
 		}
 	}
 	// Its result's magnitude, from its operands as they were.
 	mag := magOf(m, nm, s, in)
 	// What it computes, from its operands as they were.
-	nonneg := false
-	var lts []pair
-	var cmp, sum *pair
+	nonneg, pos := false, false
+	hasUb, hasKval := false, false
+	var ubVal, kvalVal int64
+	var lts, les []pair
+	var cmp, cmpLe, sum *pair
 	switch nm {
 	case "MOV":
 		if a[0] != a[1] && fd.Kinds[a[0]] == bc.KInt {
@@ -613,32 +796,76 @@ func (pl *plan) step(m *bc.Module, fd *bc.FuncDef, ins []insn, k int, s *facts, 
 		if a[0] != a[1] && a[0] != a[2] {
 			cmp = &pair{a[1], a[2]}
 		}
+	case "LEI":
+		if a[0] != a[1] && a[0] != a[2] {
+			cmpLe = &pair{a[1], a[2]}
+		}
 	case "ADDIS", "ADDIK":
-		k := int(imm(in, 2))
+		kv := int(imm(in, 2))
 		if a[0] != a[1] {
-			sum = &pair{a[1], k}
+			sum = &pair{a[1], kv}
+			// Checked ADDIS (or wrapping ADDIK +1 when below): strict order
+			// between input and output.
+			if nm == "ADDIS" {
+				if kv > 0 {
+					lts = append(lts, pair{a[1], a[0]})
+				} else if kv < 0 {
+					lts = append(lts, pair{a[0], a[1]})
+				}
+			}
 		}
 		// Computed as another was: what's known of it is known of it.
 		for r, p := range s.sum {
-			if p == (pair{a[1], k}) && r != a[0] {
+			if p == (pair{a[1], kv}) && r != a[0] {
 				for q := range s.lt {
 					if q.c == r {
 						lts = append(lts, pair{a[0], q.i})
 					}
 				}
+				for q := range s.le {
+					if q.c == r {
+						les = append(les, pair{a[0], q.i})
+					}
+				}
+			}
+		}
+	case "SUBIS":
+		kv := int(imm(in, 2))
+		if a[0] != a[1] {
+			if kv > 0 {
+				lts = append(lts, pair{a[0], a[1]})
+			} else if kv < 0 {
+				lts = append(lts, pair{a[1], a[0]})
 			}
 		}
 	}
 	switch nm {
 	case "KSMALL":
-		nonneg = int16(a[1]) >= 0
+		v := int64(int16(a[1]))
+		nonneg = v >= 0
+		pos = v > 0
+		hasUb, ubVal = true, v+1
+		hasKval, kvalVal = true, v
 	case "KINT":
-		nonneg = m.Ints[a[1]] >= 0
+		v := m.Ints[a[1]]
+		nonneg = v >= 0
+		pos = v > 0
+		hasKval, kvalVal = true, v
+		if v < math.MaxInt64 {
+			hasUb, ubVal = true, v+1
+		}
 	case "LEN":
 		nonneg = true
 	case "MOV":
 		if fd.Kinds[a[0]] == bc.KInt && a[0] != a[1] {
 			nonneg = s.nonneg[a[1]]
+			pos = s.pos[a[1]]
+			if u, ok := s.ub[a[1]]; ok {
+				hasUb, ubVal = true, u
+			}
+			if v, ok := s.kval[a[1]]; ok {
+				hasKval, kvalVal = true, v
+			}
 			for p := range s.lt {
 				if p.c == a[1] {
 					lts = append(lts, pair{a[0], p.i})
@@ -647,18 +874,49 @@ func (pl *plan) step(m *bc.Module, fd *bc.FuncDef, ins []insn, k int, s *facts, 
 					lts = append(lts, pair{p.c, a[0]})
 				}
 			}
+			for p := range s.le {
+				if p.c == a[1] {
+					les = append(les, pair{a[0], p.i})
+				}
+				if p.i == a[1] {
+					les = append(les, pair{p.c, a[0]})
+				}
+			}
 		}
 	case "ADDIS":
-		nonneg = s.nonneg[a[1]] && imm(in, 2) >= 0 // checked: it throws rather than wraps
-	case "ADDI", "MULI":
-		nonneg = s.nonneg[a[1]] && s.nonneg[a[2]] // checked: they throw rather than wrap
+		kv := imm(in, 2)
+		nonneg = s.nonneg[a[1]] && kv >= 0 // checked: it throws rather than wraps
+		pos = (s.nonneg[a[1]] && kv > 0) || (s.pos[a[1]] && kv >= 0)
+	case "ADDI":
+		nonneg = s.nonneg[a[1]] && s.nonneg[a[2]] // checked: throws rather than wraps
+		pos = (s.pos[a[1]] && s.nonneg[a[2]]) || (s.nonneg[a[1]] && s.pos[a[2]])
+	case "MULI":
+		nonneg = s.nonneg[a[1]] && s.nonneg[a[2]]
+		pos = s.pos[a[1]] && s.pos[a[2]]
 	case "MULIS":
-		nonneg = s.nonneg[a[1]] && imm(in, 2) >= 0
+		kv := imm(in, 2)
+		nonneg = s.nonneg[a[1]] && kv >= 0
+		pos = s.pos[a[1]] && kv > 0
 	case "ADDIK":
 		// Wrapping: +1 of one less than an int can't wrap.
-		nonneg = s.nonneg[a[1]] && int16(a[2]) == 1 && s.below(a[1])
-	case "DIVIS", "MODIS":
+		if s.nonneg[a[1]] && int16(a[2]) == 1 && s.below(a[1]) {
+			nonneg = true
+			pos = true
+		}
+	case "DIVIS":
 		nonneg = s.nonneg[a[1]] && imm(in, 2) > 0
+	case "MODIS":
+		kv := int64(imm(in, 2))
+		if s.nonneg[a[1]] && kv > 0 {
+			nonneg = true
+			hasUb, ubVal = true, kv
+		}
+	case "MODIK":
+		kv := m.Ints[a[2]]
+		if s.nonneg[a[1]] && kv > 0 {
+			nonneg = true
+			hasUb, ubVal = true, kv
+		}
 	}
 	var lens []pair
 	if nm == "MOV" && fd.Kinds[a[0]] == bc.KInt && a[0] != a[1] {
@@ -668,13 +926,39 @@ func (pl *plan) step(m *bc.Module, fd *bc.FuncDef, ins []insn, k int, s *facts, 
 			}
 		}
 	}
-	// A reference's copy is the same array: its lengths are the copy's
+	// A reference's copy is the same array/seq: its lengths are the copy's
 	// (which stay as the array is made unique, a copy as long).
 	var arrLens []pair
+	hasArrClen := false
+	var arrClen int64
+	hasCopySeqLen := false
+	copySeqLen := -1
 	if nm == "MOVR" && a[0] != a[1] {
 		for p := range s.ln {
 			if p.i == a[1] {
 				arrLens = append(arrLens, pair{p.c, a[0]})
+			}
+		}
+		if l, ok := s.clen[a[1]]; ok {
+			hasArrClen, arrClen = true, l
+		}
+		if sl, ok := s.seqLen[a[1]]; ok {
+			hasCopySeqLen, copySeqLen = true, sl
+		}
+	}
+	// seq.repeat(val, count, proto) -> seq.to_array(seq, proto) length tracking.
+	callbName := ""
+	seqToArrLen := -1
+	hasSeqClen := false
+	var seqClen int64
+	if nm == "CALLB" && a[1] < len(m.Builtins) {
+		callbName = m.Builtins[a[1]]
+		if callbName == "seq.to_array" && a[3] == 2 {
+			if cnt, ok := s.seqLen[a[2]]; ok {
+				seqToArrLen = cnt
+				if v, ok2 := s.kval[cnt]; ok2 && v >= 0 {
+					hasSeqClen, seqClen = true, v
+				}
 			}
 		}
 	}
@@ -687,26 +971,69 @@ func (pl *plan) step(m *bc.Module, fd *bc.FuncDef, ins []insn, k int, s *facts, 
 			s.share(r)
 		}
 	}
-	for _, r := range writes(m, in) {
-		if (nm == "SETIDX" || nm == "SETF" || nm == "SETIF") && r == a[0] {
-			continue
+	switch nm {
+	case "CALL", "CALLB", "CALLC", "CALLU", "CALLI":
+		// Only the return register and (for mut/inout) argument 0 may be
+		// written; arguments 1..n-1 are never overwritten by a callee, and
+		// non-mut CALL or pure seq.repeat/seq.to_array don't write arg 0.
+		if a[0] != bc.None {
+			s.forget(a[0])
 		}
-		s.forget(r)
+		if a[3] > 0 && a[2] != bc.None {
+			writesArg0 := true
+			if nm == "CALL" && a[1] < len(m.Funcs) && m.Funcs[a[1]].Flags&bc.FMut == 0 {
+				writesArg0 = false
+			}
+			if nm == "CALLB" && (callbName == "seq.repeat" || callbName == "seq.to_array") {
+				writesArg0 = false
+			}
+			if writesArg0 {
+				s.forget(a[2])
+			}
+		}
+	default:
+		for _, r := range writes(m, in) {
+			if (nm == "SETIDX" || nm == "SETF" || nm == "SETIF") && r == a[0] {
+				continue
+			}
+			s.forget(r)
+		}
+		if nm == "MOVR" && pl.moveIn[k] {
+			s.forget(a[1])
+		}
+		for r := range pl.moveRegs[k] {
+			s.forget(r)
+		}
 	}
 	if mag >= 0 && a[0] != bc.None && fd.Kinds[a[0]] == bc.KInt {
 		s.mag[a[0]] = mag
 	}
 	switch nm {
-	case "KSMALL", "KINT", "LEN", "MOV", "ADDIS", "ADDI", "ADDIK", "DIVIS", "MODIS", "MULI", "MULIS":
+	case "KSMALL", "KINT", "LEN", "MOV", "ADDIS", "SUBIS", "ADDI", "ADDIK", "DIVIS", "MODIS", "MODIK", "MULI", "MULIS":
 		if a[0] == bc.None || fd.Kinds[a[0]] != bc.KInt {
 			break
 		}
 		if nonneg {
 			s.nonneg[a[0]] = true
 		}
+		if pos {
+			s.pos[a[0]] = true
+		}
+		if hasUb {
+			s.ub[a[0]] = ubVal
+		}
+		if hasKval {
+			s.kval[a[0]] = kvalVal
+		}
 		for _, p := range lts {
 			if p.c != p.i {
 				s.lt[p] = true
+				s.le[p] = true
+			}
+		}
+		for _, p := range les {
+			if p.c != p.i {
+				s.le[p] = true
 			}
 		}
 		for _, p := range lens {
@@ -715,6 +1042,39 @@ func (pl *plan) step(m *bc.Module, fd *bc.FuncDef, ins []insn, k int, s *facts, 
 	}
 	for _, p := range arrLens {
 		s.ln[p] = true
+	}
+	if hasArrClen && a[0] != bc.None {
+		s.clen[a[0]] = arrClen
+	}
+	if hasCopySeqLen && a[0] != bc.None && a[0] != copySeqLen {
+		s.seqLen[a[0]] = copySeqLen
+	}
+	if nm == "NEWA" && a[0] != bc.None {
+		s.uniq[a[0]] = true
+		s.clen[a[0]] = int64(a[4])
+	}
+	if nm == "GGET" && a[0] != bc.None && a[1] < len(stableLen) && stableLen[a[1]] >= 0 {
+		s.clen[a[0]] = int64(stableLen[a[1]])
+	}
+	if nm == "CALLB" && a[0] != bc.None {
+		if callbName == "seq.repeat" && a[3] == 3 {
+			cnt := a[2] + 1
+			if a[0] != cnt {
+				s.seqLen[a[0]] = cnt
+			}
+		} else if callbName == "seq.to_array" && a[3] == 2 {
+			s.uniq[a[0]] = true
+			if hasSeqClen {
+				s.clen[a[0]] = seqClen
+			}
+			if seqToArrLen >= 0 && a[0] != seqToArrLen {
+				s.ln[pair{seqToArrLen, a[0]}] = true
+				s.nonneg[seqToArrLen] = true
+				if b, ok := s.mag[seqToArrLen]; !ok || b > idxMag {
+					s.mag[seqToArrLen] = idxMag
+				}
+			}
+		}
 	}
 	// An index an instruction took (it threw otherwise) is in range: not
 	// negative, less than the array's lengths.
@@ -746,12 +1106,16 @@ func (pl *plan) step(m *bc.Module, fd *bc.FuncDef, ins []insn, k int, s *facts, 
 			for p := range s.ln {
 				if p.i == c {
 					s.lt[pair{x, p.c}] = true
+					s.le[pair{x, p.c}] = true
 				}
 			}
 		}
 	}
 	if cmp != nil {
 		s.cmp[a[0]] = *cmp
+	}
+	if cmpLe != nil {
+		s.cmpLe[a[0]] = *cmpLe
 	}
 	if sum != nil {
 		s.sum[a[0]] = *sum

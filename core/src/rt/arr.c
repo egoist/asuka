@@ -5,14 +5,15 @@
 
 static inline size_t bytes(const ak_arr *a, size_t n) { return n << a->shift; }
 
-static ak_arr *arr_make(ak_kind kind, ak_elem elem, const ak_shape *shape, uint32_t cap) {
+static ak_arr *arr_make(ak_kind kind, ak_elem elem, const ak_shape *shape, uint32_t cap, bool raw) {
 	ak_arr *a = ak_obj_new(AK_TAG_ARR, sizeof(ak_arr));
 	a->h.aux = (uint16_t)kind;
 	a->elem = (uint8_t)elem;
 	a->shift = ak_elem_shift(elem);
 	a->shape = shape;
 	if (cap) {
-		a->items = ak_alloc(bytes(a, cap));
+		size_t nbytes = bytes(a, cap);
+		a->items = raw ? ak_alloc_raw(nbytes) : ak_alloc(nbytes);
 		a->cap = cap;
 	}
 	return a;
@@ -24,19 +25,32 @@ void ak_arr_put_packed(ak_arr *a, uint32_t i, ak_val v) { ak_elem_put(ak_arr_at(
 ak_arr *ak_arr_new(ak_kind elem, const ak_shape *shape, uint32_t cap) {
 	ak_kind k = (ak_kind)(elem & 0xf);
 	ak_elem e = (ak_elem)((unsigned)elem >> 4);
-	return arr_make(k, e ? e : k == AK_K_BOOL ? AK_E_BOOL : AK_E_VAL, shape, cap);
+	return arr_make(k, e ? e : k == AK_K_BOOL ? AK_E_BOOL : AK_E_VAL, shape, cap, false);
 }
 
-ak_arr *ak_arr_new_packed(ak_kind kind, ak_elem elem, uint32_t cap) { return arr_make(kind, elem, NULL, cap); }
+ak_arr *ak_arr_new_raw(ak_kind elem, const ak_shape *shape, uint32_t cap) {
+	ak_kind k = (ak_kind)(elem & 0xf);
+	ak_elem e = (ak_elem)((unsigned)elem >> 4);
+	return arr_make(k, e ? e : k == AK_K_BOOL ? AK_E_BOOL : AK_E_VAL, shape, cap, true);
+}
+
+ak_arr *ak_arr_new_packed(ak_kind kind, ak_elem elem, uint32_t cap) { return arr_make(kind, elem, NULL, cap, false); }
+ak_arr *ak_arr_new_packed_raw(ak_kind kind, ak_elem elem, uint32_t cap) { return arr_make(kind, elem, NULL, cap, true); }
 
 ak_arr *ak_arr_like(const ak_arr *a, uint32_t cap) {
-	ak_arr *c = arr_make(ak_arr_kind(a), (ak_elem)a->elem, a->shape, cap);
+	ak_arr *c = arr_make(ak_arr_kind(a), (ak_elem)a->elem, a->shape, cap, false);
+	c->h.flags = a->h.flags;
+	return c;
+}
+
+static ak_arr *arr_like_raw(const ak_arr *a, uint32_t cap) {
+	ak_arr *c = arr_make(ak_arr_kind(a), (ak_elem)a->elem, a->shape, cap, true);
 	c->h.flags = a->h.flags;
 	return c;
 }
 
 ak_arr *ak_arr_copy(const ak_arr *a) {
-	ak_arr *c = ak_arr_like(a, a->len);
+	ak_arr *c = arr_like_raw(a, a->len);
 	if (a->len) memcpy(c->items, a->items, bytes(a, a->len));
 	c->len = a->len;
 	if (ak_arr_kind(a) == AK_K_REF) {
@@ -176,7 +190,7 @@ ak_arr *ak_arr_slice(ak_arr *a, int64_t from, int64_t to) {
 	if (to > a->len) to = a->len;
 	if (from == 0 && to == a->len) return ak_retain(a);
 	uint32_t n = from < to ? (uint32_t)(to - from) : 0;
-	ak_arr *c = ak_arr_like(a, n);
+	ak_arr *c = arr_like_raw(a, n);
 	if (n) memcpy(c->items, ak_arr_at(a, (uint32_t)from), bytes(a, n));
 	c->len = n;
 	retain_all(c);
@@ -187,7 +201,7 @@ ak_arr *ak_arr_concat(ak_arr *a, ak_arr *b) {
 	if (b->len == 0) return ak_retain(a);
 	if (a->len == 0) return ak_retain(b);
 	if (b->len > UINT32_MAX - a->len) ak_panic("out of memory (an array of %u + %u elements)", a->len, b->len);
-	ak_arr *c = ak_arr_like(a, a->len + b->len);
+	ak_arr *c = arr_like_raw(a, a->len + b->len);
 	memcpy(c->items, a->items, bytes(a, a->len));
 	if (b->elem == a->elem) {
 		memcpy(ak_arr_at(c, a->len), b->items, bytes(b, b->len));

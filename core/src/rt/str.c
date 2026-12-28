@@ -5,12 +5,53 @@
 #include <stdlib.h>
 #include <errno.h>
 
-ak_str *ak_str_new(const char *s, size_t n) {
-	ak_str *o = ak_obj_new(AK_TAG_STR, sizeof(ak_str) + n + 1);
-	o->len = (uint32_t)n;
-	if (n && s) memcpy(o->data, s, n);  // s NULL: the caller fills them
-	o->data[n] = 0;
-	return o;
+#if !defined(__FILC__)
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define AK_STR_SIMD_NEON 1
+#elif defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#define AK_STR_SIMD_SSE2 1
+#elif defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#define AK_STR_SIMD_WASM 1
+#endif
+#endif
+
+#if defined(AK_STR_SIMD_NEON)
+static inline uint64_t str_neon_mask(uint8x16_t v) {
+	return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(v), 4)), 0) & 0x1111111111111111ull;
+}
+#endif
+
+// find_byte_simd: 16-byte SIMD byte search with 8-byte SWAR fallback.
+static inline const char *find_byte_simd(const char *p, const char *end, char c) {
+#if defined(AK_STR_SIMD_NEON)
+	uint8x16_t vc = vdupq_n_u8((uint8_t)c);
+	while (end - p >= 16) {
+		uint8x16_t eq = vceqq_u8(vld1q_u8((const uint8_t *)p), vc);
+		if (AK_UNLIKELY(vmaxvq_u8(eq) != 0)) {
+			uint64_t m = str_neon_mask(eq);
+			return p + (__builtin_ctzll(m) >> 2);
+		}
+		p += 16;
+	}
+#elif defined(AK_STR_SIMD_SSE2)
+	__m128i vc = _mm_set1_epi8(c);
+	while (end - p >= 16) {
+		int m = _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)p), vc));
+		if (AK_UNLIKELY(m != 0)) return p + __builtin_ctz((unsigned)m);
+		p += 16;
+	}
+#elif defined(AK_STR_SIMD_WASM)
+	v128_t vc = wasm_i8x16_splat((int8_t)c);
+	while (end - p >= 16) {
+		int m = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(p), vc));
+		if (AK_UNLIKELY(m != 0)) return p + __builtin_ctz((unsigned)m);
+		p += 16;
+	}
+#endif
+	return ak_find_byte(p, end, c);
 }
 
 // copy_small copies n bytes (n <= 16) without a call for the few a word
@@ -34,6 +75,30 @@ static inline void copy_small(char *d, const char *s, size_t n) {
 	}
 }
 
+ak_str *ak_str_raw(size_t n) {
+	ak_str *o = ak_obj_new_raw(AK_TAG_STR, sizeof(ak_str) + n + 1);
+	o->len = (uint32_t)n;
+	o->hash = 0;
+	o->data[n] = 0;
+	return o;
+}
+
+ak_str *ak_str_new(const char *s, size_t n) {
+	if (!s) {
+		ak_str *o = ak_obj_new(AK_TAG_STR, sizeof(ak_str) + n + 1);
+		o->len = (uint32_t)n;
+		o->data[n] = 0;
+		return o;
+	}
+	ak_str *o = ak_obj_new_raw(AK_TAG_STR, sizeof(ak_str) + n + 1);
+	o->len = (uint32_t)n;
+	o->hash = 0;
+	if (n <= 16) copy_small(o->data, s, n);
+	else memcpy(o->data, s, n);
+	o->data[n] = 0;
+	return o;
+}
+
 // ---- Pieces (rt.h) ----
 //
 // A slab: its count of live pieces, then pieces, 8-byte aligned, each
@@ -49,6 +114,12 @@ static inline void copy_small(char *d, const char *s, size_t n) {
 
 const bool ak_space_table[256] = {[' '] = true, ['\t'] = true, ['\n'] = true, ['\r'] = true, ['\v'] = true, ['\f'] = true};
 
+// An active slab's header is pinned with SLAB_PIN while pieces are
+// allocated into it so that an early free of a piece before ak_pieces_end
+// never drops the count to 0; closing the slab adds (count - SLAB_PIN)
+// mod 2^32, freeing the slab immediately if all its pieces already died.
+#define SLAB_PIN 0x80000000u
+
 void ak_pieces_start(ak_pieces *p, const ak_str *from, size_t left) {
 	bool ascii = ak_str_ascii(from);
 	*p = (ak_pieces){
@@ -58,21 +129,37 @@ void ak_pieces_start(ak_pieces *p, const ak_str *from, size_t left) {
 	};
 }
 
+void ak_pieces_start_raw(ak_pieces *p, const char *from_end, uint8_t flags, size_t left) {
+	*p = (ak_pieces){
+		.from_end = from_end,
+		.flags = (uint8_t)(AK_STR_SLAB | flags),
+		.left = left,
+	};
+}
+
 void ak_pieces_end(ak_pieces *p) {
-	if (p->slab) *(uint32_t *)p->slab = p->count;
+	if (p->slab) {
+		uint32_t *hdr = (uint32_t *)p->slab;
+		if ((*hdr += p->count - SLAB_PIN) == 0) ak_free(p->slab);
+		p->slab = NULL;
+		p->at = p->end = NULL;
+		p->count = 0;
+	}
 }
 
 // new_slab gives p a slab with room for need bytes: no bigger than what
 // the pieces to come need at most.
 static void new_slab(ak_pieces *p, size_t need) {
 	if (p->slab) {
-		*(uint32_t *)p->slab = p->count;
 		size_t used = (size_t)(p->at - p->slab) - 8;
 		p->left = p->left > used ? p->left - used : 0;
+		uint32_t *hdr = (uint32_t *)p->slab;
+		if ((*hdr += p->count - SLAB_PIN) == 0) ak_free(p->slab);
 	}
 	size_t size = p->left && p->left + 8 < SLAB ? p->left + 8 : SLAB;
 	if (size < need + 8) size = need + 8;
 	p->slab = ak_realloc(NULL, size + 16);  // not zeroed: each piece is written whole
+	*(uint32_t *)p->slab = SLAB_PIN;
 	p->count = 0;
 	p->at = p->slab + 8;
 	p->end = p->slab + size;
@@ -167,7 +254,7 @@ static AK_ALWAYS_INLINE ak_str *strs_join(ak_strbuf *buf, const ak_val *v, uint3
 	}
 	if (total == 0) return ak_str_empty();
 	if (total >= UINT32_MAX) ak_panic("out of memory (a string of %llu bytes)", (unsigned long long)total);
-	ak_str *o = buf && total <= AK_STRBUF_ROOM ? ak_strbuf_str(buf, (size_t)total) : ak_str_new(NULL, (size_t)total);
+	ak_str *o = buf && total <= AK_STRBUF_ROOM ? ak_strbuf_str(buf, (size_t)total) : ak_str_raw((size_t)total);
 	char *w = o->data;
 	for (uint32_t i = 0; i < n; i++) {
 		const ak_str *s = v[i].p;
@@ -195,22 +282,24 @@ ak_str *ak_str_concat_in(ak_strbuf *buf, ak_str *a, ak_str *b) {
 ak_str *ak_str_concat(ak_str *a, ak_str *b) {
 	if (a->len == 0) return ak_retain(b);
 	if (b->len == 0) return ak_retain(a);
-	ak_str *o = ak_obj_new(AK_TAG_STR, sizeof(ak_str) + a->len + b->len + 1);
-	o->len = a->len + b->len;
-	memcpy(o->data, a->data, a->len);
-	memcpy(o->data + a->len, b->data, b->len);
-	o->data[o->len] = 0;
+	uint32_t al = a->len, bl = b->len;
+	ak_str *o = ak_str_raw((size_t)al + bl);
+	if (al <= 16) copy_small(o->data, a->data, al);
+	else memcpy(o->data, a->data, al);
+	if (bl <= 16) copy_small(o->data + al, b->data, bl);
+	else memcpy(o->data + al, b->data, bl);
+	if ((a->h.flags & AK_STR_KNOWN) && (b->h.flags & AK_STR_KNOWN))
+		o->h.flags = (uint8_t)(AK_STR_KNOWN | (a->h.flags & b->h.flags & AK_STR_ASCII));
 	return o;
 }
 
-// int_digits writes v in decimal, ending at end (24 bytes room before
-// it), two digits a division; where it starts.
-static char *int_digits(int64_t v, char *end) {
+// ak_uint_digits / ak_int_digits write decimal digits backwards ending at
+// end (24 bytes room before it), two digits per division; return start.
+char *ak_uint_digits(uint64_t u, char *end) {
 	static const char pairs[] =
 		"00010203040506070809101112131415161718192021222324252627282930313233343536373839"
 		"40414243444546474849505152535455565758596061626364656667686970717273747576777879"
 		"8081828384858687888990919293949596979899";
-	uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
 	char *p = end;
 	while (u >= 100) {
 		uint64_t q = u / 100;
@@ -225,9 +314,17 @@ static char *int_digits(int64_t v, char *end) {
 	} else {
 		*--p = (char)('0' + u);
 	}
+	return p;
+}
+
+char *ak_int_digits(int64_t v, char *end) {
+	uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
+	char *p = ak_uint_digits(u, end);
 	if (v < 0) *--p = '-';
 	return p;
 }
+
+static inline char *int_digits(int64_t v, char *end) { return ak_int_digits(v, end); }
 
 ak_str *ak_str_from_int(int64_t v) {
 	char buf[24];
@@ -472,8 +569,8 @@ static int shortest(double v, char *d, int *n) {
 
 ak_str *ak_str_from_uint(uint64_t v) {
 	char buf[24];
-	int n = snprintf(buf, sizeof buf, "%llu", (unsigned long long)v);
-	return ak_str_new(buf, (size_t)n);
+	char *p = ak_uint_digits(v, buf + sizeof buf);
+	return ak_str_new(p, (size_t)(buf + sizeof buf - p));
 }
 
 // ---- Integers' text ----
@@ -620,7 +717,7 @@ static void pow10_128(int q, uint64_t *hi, uint64_t *lo) {
 
 // eisel_lemire is m × 10^q (m not 0) as a double, into *out: false when
 // it can't tell (strtod's to decide), or it's past a double's range.
-static bool eisel_lemire(uint64_t m, int q, bool neg, double *out) {
+bool ak_eisel_lemire(uint64_t m, int q, bool neg, double *out) {
 	if (q < P10_MIN || q > P10_MAX) return false;
 	int clz = __builtin_clzll(m);
 	m <<= clz;
@@ -721,17 +818,12 @@ static bool scaled(uint64_t m, int e, int k, uint64_t *out) {
 // put_digits writes u's decimal digits, at least w of them (0s before),
 // at p; how many.
 static int put_digits(char *p, uint64_t u, int w) {
-	char d[24], *end = d + sizeof d, *s;
-	if (u <= INT64_MAX) {
-		s = int_digits((int64_t)u, end);
-	} else {
-		// Past int64's: the last digit apart, the rest as one.
-		s = int_digits((int64_t)(u / 10), end - 1);
-		end[-1] = (char)('0' + u % 10);
-	}
+	char d[24], *end = d + sizeof d;
+	char *s = ak_uint_digits(u, end);
 	int n = (int)(end - s), k = 0;
 	for (int i = n; i < w; i++) p[k++] = '0';
-	memcpy(p + k, s, (size_t)n);
+	if (n <= 16) copy_small(p + k, s, (size_t)n);
+	else memcpy(p + k, s, (size_t)n);
 	return k + n;
 }
 
@@ -765,7 +857,7 @@ int ak_float_exp(char *buf, double v, int prec) {
 			// Its leading digit's place, near enough: log10 of its top
 			// bit's; one off at most, which the loop corrects.
 			int top = e + 63 - __builtin_clzll(m);
-			E = (int)floor(top * 0.30102999566398120);
+			E = top >= 0 ? (int)(((uint32_t)top * 78913u) >> 18) : -(int)((((uint32_t)(-top) * 78913u) + 262143u) >> 18);
 			for (int tries = 0; tries < 3; tries++) {
 				int k = prec - E;
 				if (k > 19 || k < -19 || !scaled(m, e, k, &n)) break;
@@ -818,13 +910,58 @@ bool ak_str_eq(const ak_str *a, const ak_str *b) {
 	if (a == b) return true;
 	if (!a || !b || a->len != b->len) return false;
 	if (a->hash && b->hash && a->hash != b->hash) return false;
-	return memcmp(a->data, b->data, a->len) == 0;
+	uint32_t n = a->len;
+	const char *p = a->data, *q = b->data;
+	if (n <= 16) {
+		if (n >= 8) {
+			uint64_t x0, y0, x1, y1;
+			memcpy(&x0, p, 8);
+			memcpy(&y0, q, 8);
+			memcpy(&x1, p + n - 8, 8);
+			memcpy(&y1, q + n - 8, 8);
+			return ((x0 ^ y0) | (x1 ^ y1)) == 0;
+		}
+		if (n >= 4) {
+			uint32_t x0, y0, x1, y1;
+			memcpy(&x0, p, 4);
+			memcpy(&y0, q, 4);
+			memcpy(&x1, p + n - 4, 4);
+			memcpy(&y1, q + n - 4, 4);
+			return ((x0 ^ y0) | (x1 ^ y1)) == 0;
+		}
+		if (n >= 2) {
+			uint16_t x0, y0;
+			memcpy(&x0, p, 2);
+			memcpy(&y0, q, 2);
+			return x0 == y0 && p[n - 1] == q[n - 1];
+		}
+		return n == 0 || p[0] == q[0];
+	}
+	return memcmp(p, q, n) == 0;
 }
 
 int ak_str_cmp(const ak_str *a, const ak_str *b) {
+	if (a == b) return 0;
 	uint32_t n = a->len < b->len ? a->len : b->len;
-	int c = memcmp(a->data, b->data, n);
-	if (c) return c < 0 ? -1 : 1;
+	if (n > 0) {
+		if (a->data[0] != b->data[0]) return (uint8_t)a->data[0] < (uint8_t)b->data[0] ? -1 : 1;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+		if (n >= 8) {
+			uint64_t x, y;
+			memcpy(&x, a->data, 8);
+			memcpy(&y, b->data, 8);
+			if (x != y) return __builtin_bswap64(x) < __builtin_bswap64(y) ? -1 : 1;
+			if (n > 8) {
+				int c = memcmp(a->data + 8, b->data + 8, n - 8);
+				if (c) return c < 0 ? -1 : 1;
+			}
+		} else
+#endif
+		if (n > 1) {
+			int c = memcmp(a->data + 1, b->data + 1, n - 1);
+			if (c) return c < 0 ? -1 : 1;
+		}
+	}
 	return a->len < b->len ? -1 : a->len > b->len ? 1 : 0;
 }
 
@@ -938,6 +1075,40 @@ static int64_t chars_in(const char *p, size_t n, bool *ascii) {
 	int64_t cont = 0;
 	uint64_t any = 0;
 	size_t i = 0;
+#if defined(AK_STR_SIMD_NEON)
+	uint8x16_t anyv = vdupq_n_u8(0);
+	int8x16_t lim = vdupq_n_s8(-64);
+	while (i + 16 <= n) {
+		size_t chunk = (n - i) >> 4;
+		if (chunk > 255) chunk = 255;
+		uint8x16_t acc = vdupq_n_u8(0);
+		for (size_t k = 0; k < chunk; k++, i += 16) {
+			uint8x16_t v = vld1q_u8((const uint8_t *)(p + i));
+			anyv = vorrq_u8(anyv, v);
+			acc = vsubq_u8(acc, vcltq_s8(vreinterpretq_s8_u8(v), lim));
+		}
+		cont += (int64_t)vaddlvq_u8(acc);
+	}
+	if (vmaxvq_u8(anyv) & 0x80) *ascii = false;
+#elif defined(AK_STR_SIMD_SSE2)
+	__m128i anyv = _mm_setzero_si128();
+	__m128i lim = _mm_set1_epi8(-64);
+	for (; i + 16 <= n; i += 16) {
+		__m128i v = _mm_loadu_si128((const __m128i *)(p + i));
+		anyv = _mm_or_si128(anyv, v);
+		cont += __builtin_popcount((unsigned)_mm_movemask_epi8(_mm_cmplt_epi8(v, lim)));
+	}
+	if (_mm_movemask_epi8(anyv) != 0) *ascii = false;
+#elif defined(AK_STR_SIMD_WASM)
+	v128_t anyv = wasm_i8x16_splat(0);
+	v128_t lim = wasm_i8x16_splat(-64);
+	for (; i + 16 <= n; i += 16) {
+		v128_t v = wasm_v128_load(p + i);
+		anyv = wasm_v128_or(anyv, v);
+		cont += __builtin_popcount((unsigned)wasm_i8x16_bitmask(wasm_i8x16_lt(v, lim)));
+	}
+	if (wasm_i8x16_bitmask(anyv) != 0) *ascii = false;
+#endif
 	for (; i + 8 <= n; i += 8) {
 		uint64_t x = load64(p + i);
 		any |= x;
@@ -958,8 +1129,25 @@ AK_NOINLINE bool ak_str_ascii(const ak_str *cs) {
 	if (cs->h.flags & AK_STR_KNOWN) return (cs->h.flags & AK_STR_ASCII) != 0;
 	uint64_t any = 0;
 	size_t i = 0;
-	for (; i + 8 <= cs->len; i += 8) any |= load64(cs->data + i);
-	for (; i < cs->len; i++) any |= (uint8_t)cs->data[i];
+	size_t n = cs->len;
+	const char *p = cs->data;
+#if defined(AK_STR_SIMD_NEON)
+	uint8x16_t anyv = vdupq_n_u8(0);
+	for (; i + 16 <= n; i += 16) anyv = vorrq_u8(anyv, vld1q_u8((const uint8_t *)(p + i)));
+	if (vmaxvq_u8(anyv) & 0x80) any = HIGHS;
+#elif defined(AK_STR_SIMD_SSE2)
+	__m128i anyv = _mm_setzero_si128();
+	for (; i + 16 <= n; i += 16) anyv = _mm_or_si128(anyv, _mm_loadu_si128((const __m128i *)(p + i)));
+	if (_mm_movemask_epi8(anyv) != 0) any = HIGHS;
+#elif defined(AK_STR_SIMD_WASM)
+	v128_t anyv = wasm_i8x16_splat(0);
+	for (; i + 16 <= n; i += 16) anyv = wasm_v128_or(anyv, wasm_v128_load(p + i));
+	if (wasm_i8x16_bitmask(anyv) != 0) any = HIGHS;
+#endif
+	if (!(any & HIGHS)) {
+		for (; i + 8 <= n; i += 8) any |= load64(p + i);
+		for (; i < n; i++) any |= (uint8_t)p[i];
+	}
 	bool ascii = (any & HIGHS) == 0;
 	if (cs->h.rc != AK_RC_IMMORTAL) ((ak_str *)cs)->h.flags |= (uint8_t)(AK_STR_KNOWN | (ascii ? AK_STR_ASCII : 0));
 	return ascii;
@@ -1101,17 +1289,77 @@ int64_t ak_mem_find(const void *hv, size_t hn, const void *nv, size_t nn) {
 	if (nn == 0) return 0;
 	if (nn > hn) return -1;
 	if (nn == 1) {
-		const uint8_t *p = memchr(h, n[0], hn);
-		return p ? p - h : -1;
+		const char *p = find_byte_simd((const char *)h, (const char *)h + hn, (char)n[0]);
+		return p ? (int64_t)(p - (const char *)h) : -1;
 	}
-	// memchr for the needle's rarest byte, then a check of the rest at
-	// each one; while false starts are few, nothing's faster.
+	// Pick the needle's rarest byte and an endpoint (the other end when
+	// rarest is 0) for a 2-byte SIMD prefilter, switching to linear-time
+	// two_way when too many false positives occur.
 	size_t r = 0;
 	for (size_t i = 1; i < nn && i < 256; i++)
 		if (byte_rank(n[i]) < byte_rank(n[r])) r = i;
 	uint8_t rb = n[r], first = n[0], lastb = n[nn - 1];
+	size_t falses = 0;
+#if defined(AK_STR_SIMD_NEON) || defined(AK_STR_SIMD_SSE2) || defined(AK_STR_SIMD_WASM)
+	size_t o = r == 0 ? nn - 1 : 0;
+	uint8_t ob = n[o];
+	size_t limit = hn - nn + 1;
+	size_t pos = 0;
+#if defined(AK_STR_SIMD_NEON)
+	uint8x16_t vrb = vdupq_n_u8(rb), vob = vdupq_n_u8(ob);
+	for (; pos + 16 <= limit; pos += 16) {
+		uint8x16_t eq = vandq_u8(vceqq_u8(vld1q_u8(h + pos + r), vrb), vceqq_u8(vld1q_u8(h + pos + o), vob));
+		if (AK_UNLIKELY(vmaxvq_u8(eq) != 0)) {
+			uint64_t m = str_neon_mask(eq);
+			while (m) {
+				size_t at = pos + (size_t)(__builtin_ctzll(m) >> 2);
+				if (nn == 2 || (h[at] == first && h[at + nn - 1] == lastb && memcmp(h + at, n, nn) == 0)) return (int64_t)at;
+				if (++falses > 64 && falses * MAXZ(16, nn) > at) {
+					int64_t w = two_way(h + at + 1, hn - at - 1, n, nn);
+					return w < 0 ? -1 : (int64_t)(at + 1) + w;
+				}
+				m &= m - 1;
+			}
+		}
+	}
+#elif defined(AK_STR_SIMD_SSE2)
+	__m128i vrb = _mm_set1_epi8((char)rb), vob = _mm_set1_epi8((char)ob);
+	for (; pos + 16 <= limit; pos += 16) {
+		__m128i eq = _mm_and_si128(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(h + pos + r)), vrb),
+		                           _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(h + pos + o)), vob));
+		int m = _mm_movemask_epi8(eq);
+		while (AK_UNLIKELY(m != 0)) {
+			size_t at = pos + (size_t)__builtin_ctz((unsigned)m);
+			if (nn == 2 || (h[at] == first && h[at + nn - 1] == lastb && memcmp(h + at, n, nn) == 0)) return (int64_t)at;
+			if (++falses > 64 && falses * MAXZ(16, nn) > at) {
+				int64_t w = two_way(h + at + 1, hn - at - 1, n, nn);
+				return w < 0 ? -1 : (int64_t)(at + 1) + w;
+			}
+			m &= m - 1;
+		}
+	}
+#elif defined(AK_STR_SIMD_WASM)
+	v128_t vrb = wasm_i8x16_splat((int8_t)rb), vob = wasm_i8x16_splat((int8_t)ob);
+	for (; pos + 16 <= limit; pos += 16) {
+		v128_t eq = wasm_v128_and(wasm_i8x16_eq(wasm_v128_load(h + pos + r), vrb),
+		                          wasm_i8x16_eq(wasm_v128_load(h + pos + o), vob));
+		int m = wasm_i8x16_bitmask(eq);
+		while (AK_UNLIKELY(m != 0)) {
+			size_t at = pos + (size_t)__builtin_ctz((unsigned)m);
+			if (nn == 2 || (h[at] == first && h[at + nn - 1] == lastb && memcmp(h + at, n, nn) == 0)) return (int64_t)at;
+			if (++falses > 64 && falses * MAXZ(16, nn) > at) {
+				int64_t w = two_way(h + at + 1, hn - at - 1, n, nn);
+				return w < 0 ? -1 : (int64_t)(at + 1) + w;
+			}
+			m &= m - 1;
+		}
+	}
+#endif
+	for (; pos < limit; pos++)
+		if (h[pos] == first && h[pos + nn - 1] == lastb && memcmp(h + pos, n, nn) == 0) return (int64_t)pos;
+	return -1;
+#else
 	size_t i = r, end = hn - nn + r;  // the rare byte's offsets: from r to end
-	size_t falses = 0, from = 0;
 	while (i <= end) {
 		const uint8_t *p = memchr(h + i, rb, end - i + 1);
 		if (!p) return -1;
@@ -1120,12 +1368,13 @@ int64_t ak_mem_find(const void *hv, size_t hn, const void *nv, size_t nn) {
 		i = (size_t)(p - h) + 1;
 		// Too many: each costs a compare of up to nn bytes, and the
 		// two-way algorithm none at all.
-		if (++falses > 64 && falses * MAXZ(16, nn) > at - from) {
+		if (++falses > 64 && falses * MAXZ(16, nn) > at) {
 			int64_t w = two_way(h + at + 1, hn - at - 1, n, nn);
 			return w < 0 ? -1 : (int64_t)(at + 1) + w;
 		}
 	}
 	return -1;
+#endif
 }
 
 int64_t ak_mem_find_last(const void *hv, size_t hn, const void *nv, size_t nn) {
@@ -1133,7 +1382,52 @@ int64_t ak_mem_find_last(const void *hv, size_t hn, const void *nv, size_t nn) {
 	if (nn == 0) return (int64_t)hn;
 	if (nn > hn) return -1;
 	uint8_t first = n[0], last = n[nn - 1];
-	for (size_t i = hn - nn + 1; i-- > 0;)
+	size_t i = hn - nn + 1;
+#if defined(AK_STR_SIMD_NEON)
+	uint8x16_t vf = vdupq_n_u8(first), vl = vdupq_n_u8(last);
+	while (i >= 16) {
+		i -= 16;
+		uint8x16_t eq = vandq_u8(vceqq_u8(vld1q_u8(h + i), vf), vceqq_u8(vld1q_u8(h + i + nn - 1), vl));
+		if (AK_UNLIKELY(vmaxvq_u8(eq) != 0)) {
+			uint64_t m = str_neon_mask(eq);
+			while (m) {
+				int bit = (63 - __builtin_clzll(m)) >> 2;
+				size_t at = i + (size_t)bit;
+				if (nn <= 2 || memcmp(h + at, n, nn) == 0) return (int64_t)at;
+				m ^= 1ull << (bit << 2);
+			}
+		}
+	}
+#elif defined(AK_STR_SIMD_SSE2)
+	__m128i vf = _mm_set1_epi8((char)first), vl = _mm_set1_epi8((char)last);
+	while (i >= 16) {
+		i -= 16;
+		__m128i eq = _mm_and_si128(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(h + i)), vf),
+		                           _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(h + i + nn - 1)), vl));
+		unsigned m = (unsigned)_mm_movemask_epi8(eq);
+		while (AK_UNLIKELY(m != 0)) {
+			int bit = 31 - __builtin_clz(m);
+			size_t at = i + (size_t)bit;
+			if (nn <= 2 || memcmp(h + at, n, nn) == 0) return (int64_t)at;
+			m ^= 1u << bit;
+		}
+	}
+#elif defined(AK_STR_SIMD_WASM)
+	v128_t vf = wasm_i8x16_splat((int8_t)first), vl = wasm_i8x16_splat((int8_t)last);
+	while (i >= 16) {
+		i -= 16;
+		v128_t eq = wasm_v128_and(wasm_i8x16_eq(wasm_v128_load(h + i), vf),
+		                          wasm_i8x16_eq(wasm_v128_load(h + i + nn - 1), vl));
+		unsigned m = (unsigned)wasm_i8x16_bitmask(eq);
+		while (AK_UNLIKELY(m != 0)) {
+			int bit = 31 - __builtin_clz(m);
+			size_t at = i + (size_t)bit;
+			if (nn <= 2 || memcmp(h + at, n, nn) == 0) return (int64_t)at;
+			m ^= 1u << bit;
+		}
+	}
+#endif
+	for (; i-- > 0;)
 		if (h[i + nn - 1] == last && h[i] == first && memcmp(h + i, n, nn) == 0) return (int64_t)i;
 	return -1;
 }
@@ -1153,14 +1447,57 @@ bool ak_str_contains(const ak_str *s, const ak_str *sub) { return ak_str_find(s,
 
 static ak_str *map_ascii(ak_str *s, bool upper) {
 	uint8_t lo = upper ? 'a' : 'A';
-	uint32_t i = 0;
-	while (i < s->len && (uint8_t)((uint8_t)s->data[i] - lo) >= 26) i++;
-	if (i == s->len) return ak_retain(s);
-	ak_str *o = ak_str_new(NULL, s->len);
-	memcpy(o->data, s->data, i);
-	for (; i < s->len; i++) {
-		uint8_t c = (uint8_t)s->data[i];
-		o->data[i] = (char)((uint8_t)(c - lo) < 26 ? c ^ 0x20 : c);
+	uint32_t len = s->len, i = 0;
+	const uint8_t *src = (const uint8_t *)s->data;
+#if defined(AK_STR_SIMD_NEON)
+	uint8x16_t vlo = vdupq_n_u8(lo), v26 = vdupq_n_u8(26), vbit = vdupq_n_u8(0x20);
+	while (i + 16 <= len) {
+		uint8x16_t v = vld1q_u8(src + i);
+		if (vmaxvq_u8(vcltq_u8(vsubq_u8(v, vlo), v26)) != 0) break;
+		i += 16;
+	}
+#elif defined(AK_STR_SIMD_SSE2)
+	__m128i vlo = _mm_set1_epi8((char)(lo + 128u)), v26 = _mm_set1_epi8((char)(26 - 128)), vbit = _mm_set1_epi8(0x20);
+	while (i + 16 <= len) {
+		__m128i v = _mm_loadu_si128((const __m128i *)(src + i));
+		if (_mm_movemask_epi8(_mm_cmplt_epi8(_mm_sub_epi8(v, vlo), v26)) != 0) break;
+		i += 16;
+	}
+#elif defined(AK_STR_SIMD_WASM)
+	v128_t vlo = wasm_i8x16_splat((int8_t)lo), v26 = wasm_i8x16_splat(26), vbit = wasm_i8x16_splat(0x20);
+	while (i + 16 <= len) {
+		v128_t v = wasm_v128_load(src + i);
+		if (wasm_i8x16_bitmask(wasm_u8x16_lt(wasm_i8x16_sub(v, vlo), v26)) != 0) break;
+		i += 16;
+	}
+#endif
+	while (i < len && (uint8_t)(src[i] - lo) >= 26) i++;
+	if (i == len) return ak_retain(s);
+	ak_str *o = ak_str_raw(len);
+	uint8_t *dst = (uint8_t *)o->data;
+	if (i) memcpy(dst, src, i);
+#if defined(AK_STR_SIMD_NEON)
+	for (; i + 16 <= len; i += 16) {
+		uint8x16_t v = vld1q_u8(src + i);
+		uint8x16_t mask = vcltq_u8(vsubq_u8(v, vlo), v26);
+		vst1q_u8(dst + i, veorq_u8(v, vandq_u8(mask, vbit)));
+	}
+#elif defined(AK_STR_SIMD_SSE2)
+	for (; i + 16 <= len; i += 16) {
+		__m128i v = _mm_loadu_si128((const __m128i *)(src + i));
+		__m128i mask = _mm_cmplt_epi8(_mm_sub_epi8(v, vlo), v26);
+		_mm_storeu_si128((__m128i *)(dst + i), _mm_xor_si128(v, _mm_and_si128(mask, vbit)));
+	}
+#elif defined(AK_STR_SIMD_WASM)
+	for (; i + 16 <= len; i += 16) {
+		v128_t v = wasm_v128_load(src + i);
+		v128_t mask = wasm_u8x16_lt(wasm_i8x16_sub(v, vlo), v26);
+		wasm_v128_store(dst + i, wasm_v128_xor(v, wasm_v128_and(mask, vbit)));
+	}
+#endif
+	for (; i < len; i++) {
+		uint8_t c = src[i];
+		dst[i] = (uint8_t)(c - lo) < 26 ? c ^ 0x20 : c;
 	}
 	o->h.flags = AK_STR_KNOWN | AK_STR_ASCII;
 	return o;
@@ -1335,7 +1672,71 @@ static bool find_ascii_fold(const ak_str *s, const ak_str *sub, int where) {
 	const uint8_t *a = (const uint8_t *)s->data, *b = (const uint8_t *)sub->data;
 	size_t from = where == 2 ? n - m : 0, to = where == 0 ? n - m : from;
 	uint8_t first = ascii_lower(b[0]);
-	for (size_t i = from; i <= to; i++) {
+	size_t i = from;
+#if defined(AK_STR_SIMD_NEON) || defined(AK_STR_SIMD_SSE2) || defined(AK_STR_SIMD_WASM)
+	if (where == 0 && to - from >= 16) {
+		bool is_letter = (uint8_t)(first - 'a') < 26;
+		uint8_t mask_bit = is_letter ? 0x20 : 0;
+		uint8_t last = ascii_lower(b[m - 1]);
+		bool last_letter = (uint8_t)(last - 'a') < 26;
+		uint8_t last_bit = last_letter ? 0x20 : 0;
+#if defined(AK_STR_SIMD_NEON)
+		uint8x16_t vf = vdupq_n_u8(first), vm = vdupq_n_u8(mask_bit);
+		uint8x16_t vl = vdupq_n_u8(last), vlm = vdupq_n_u8(last_bit);
+		for (; i + 16 <= to + 1; i += 16) {
+			uint8x16_t e0 = vceqq_u8(vorrq_u8(vld1q_u8(a + i), vm), vf);
+			uint8x16_t eq = m > 1 ? vandq_u8(e0, vceqq_u8(vorrq_u8(vld1q_u8(a + i + m - 1), vlm), vl)) : e0;
+			if (AK_UNLIKELY(vmaxvq_u8(eq) != 0)) {
+				uint64_t bits = str_neon_mask(eq);
+				while (bits) {
+					size_t at = i + (size_t)(__builtin_ctzll(bits) >> 2);
+					if (ascii_lower(a[at]) == first) {
+						size_t k = 1;
+						while (k < m && ascii_lower(a[at + k]) == ascii_lower(b[k])) k++;
+						if (k == m) return true;
+					}
+					bits &= bits - 1;
+				}
+			}
+		}
+#elif defined(AK_STR_SIMD_SSE2)
+		__m128i vf = _mm_set1_epi8((char)first), vm = _mm_set1_epi8((char)mask_bit);
+		__m128i vl = _mm_set1_epi8((char)last), vlm = _mm_set1_epi8((char)last_bit);
+		for (; i + 16 <= to + 1; i += 16) {
+			__m128i e0 = _mm_cmpeq_epi8(_mm_or_si128(_mm_loadu_si128((const __m128i *)(a + i)), vm), vf);
+			__m128i eq = m > 1 ? _mm_and_si128(e0, _mm_cmpeq_epi8(_mm_or_si128(_mm_loadu_si128((const __m128i *)(a + i + m - 1)), vlm), vl)) : e0;
+			int bits = _mm_movemask_epi8(eq);
+			while (AK_UNLIKELY(bits != 0)) {
+				size_t at = i + (size_t)__builtin_ctz((unsigned)bits);
+				if (ascii_lower(a[at]) == first) {
+					size_t k = 1;
+					while (k < m && ascii_lower(a[at + k]) == ascii_lower(b[k])) k++;
+					if (k == m) return true;
+				}
+				bits &= bits - 1;
+			}
+		}
+#elif defined(AK_STR_SIMD_WASM)
+		v128_t vf = wasm_i8x16_splat((int8_t)first), vm = wasm_i8x16_splat((int8_t)mask_bit);
+		v128_t vl = wasm_i8x16_splat((int8_t)last), vlm = wasm_i8x16_splat((int8_t)last_bit);
+		for (; i + 16 <= to + 1; i += 16) {
+			v128_t e0 = wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(a + i), vm), vf);
+			v128_t eq = m > 1 ? wasm_v128_and(e0, wasm_i8x16_eq(wasm_v128_or(wasm_v128_load(a + i + m - 1), vlm), vl)) : e0;
+			int bits = wasm_i8x16_bitmask(eq);
+			while (AK_UNLIKELY(bits != 0)) {
+				size_t at = i + (size_t)__builtin_ctz((unsigned)bits);
+				if (ascii_lower(a[at]) == first) {
+					size_t k = 1;
+					while (k < m && ascii_lower(a[at + k]) == ascii_lower(b[k])) k++;
+					if (k == m) return true;
+				}
+				bits &= bits - 1;
+			}
+		}
+#endif
+	}
+#endif
+	for (; i <= to; i++) {
 		if (ascii_lower(a[i]) != first) continue;
 		size_t k = 1;
 		while (k < m && ascii_lower(a[i + k]) == ascii_lower(b[k])) k++;
@@ -1424,30 +1825,56 @@ ak_str *ak_str_trim(ak_str *s) {
 
 ak_str *ak_str_replace_n(ak_str *s, const ak_str *old, const ak_str *new_, int64_t count) {
 	if (old->len == 0 || count == 0) return ak_retain(s);
-	// Where the olds are, counted first (as Go's Replace does), so the
-	// result is made once, at its size.
-	uint32_t found = 0;
-	for (int64_t i = 0; count < 0 || found < count;) {
-		int64_t at = ak_mem_find(s->data + i, s->len - (size_t)i, old->data, old->len);
+	// Single pass: collect match offsets, then build the output once at its
+	// exact size (no zero-fill, no second search pass).
+	uint32_t stack_offs[256];
+	uint32_t *offs = stack_offs;
+	uint32_t cap = AK_LEN(stack_offs), found = 0;
+	for (size_t i = 0; count < 0 || (int64_t)found < count;) {
+		int64_t at = ak_mem_find(s->data + i, s->len - i, old->data, old->len);
 		if (at < 0) break;
-		found++;
-		i += at + old->len;
+		if (AK_UNLIKELY(found == cap)) {
+			uint32_t ncap = cap * 2;
+			uint32_t *no = ak_alloc_raw(sizeof(uint32_t) * ncap);
+			memcpy(no, offs, sizeof(uint32_t) * found);
+			if (offs != stack_offs) ak_free(offs);
+			offs = no;
+			cap = ncap;
+		}
+		offs[found++] = (uint32_t)(i + (size_t)at);
+		i += (size_t)at + old->len;
 	}
-	if (!found) return ak_retain(s);
+	if (!found) {
+		if (offs != stack_offs) ak_free(offs);
+		return ak_retain(s);
+	}
 	size_t len = s->len + (size_t)found * new_->len - (size_t)found * old->len;
-	if (len >= UINT32_MAX) ak_panic("out of memory (a string of %zu bytes)", len);
-	ak_str *o = ak_str_new(NULL, len);
+	if (len >= UINT32_MAX) {
+		if (offs != stack_offs) ak_free(offs);
+		ak_panic("out of memory (a string of %zu bytes)", len);
+	}
+	ak_str *o = ak_str_raw(len);
 	char *w = o->data;
+	const char *nd = new_->data;
+	uint32_t nl = new_->len, ol = old->len;
 	size_t i = 0;
 	for (uint32_t k = 0; k < found; k++) {
-		size_t at = (size_t)ak_mem_find(s->data + i, s->len - i, old->data, old->len);
-		memcpy(w, s->data + i, at);
-		w += at;
-		memcpy(w, new_->data, new_->len);
-		w += new_->len;
-		i += at + old->len;
+		size_t seg = offs[k] - i;
+		if (seg) {
+			if (seg <= 16) copy_small(w, s->data + i, seg);
+			else memcpy(w, s->data + i, seg);
+			w += seg;
+		}
+		if (nl) {
+			if (nl == 1) *w = nd[0];
+			else if (nl <= 16) copy_small(w, nd, nl);
+			else memcpy(w, nd, nl);
+			w += nl;
+		}
+		i = offs[k] + ol;
 	}
-	memcpy(w, s->data + i, s->len - i);
+	if (s->len > i) memcpy(w, s->data + i, s->len - i);
+	if (offs != stack_offs) ak_free(offs);
 	return o;
 }
 
@@ -1477,7 +1904,7 @@ ak_arr *ak_str_split_n(ak_str *s, const ak_str *sep, int64_t count) {
 		ak_pieces_start(&p, s, AK_PIECES_LEFT(s->len, s->len));
 		bool ascii = p.flags & AK_STR_ASCII;
 		// Split into characters.
-		ak_arr *a = ak_arr_new(AK_K_REF, NULL, ascii ? s->len : 4);
+		ak_arr *a = ascii ? ak_arr_new_raw(AK_K_REF, NULL, s->len) : ak_arr_new(AK_K_REF, NULL, 4);
 		a->h.flags = 1;
 		ak_val *v = ak_arr_vals(a);
 		if (ascii) {
@@ -1509,20 +1936,90 @@ ak_arr *ak_str_split_n(ak_str *s, const ak_str *sep, int64_t count) {
 	if (parts > UINT32_MAX) parts = UINT32_MAX;
 	ak_pieces_start(&p, s, AK_PIECES_LEFT(parts, s->len));
 	uint32_t cap = sep->len == 1 || parts < 16 ? (uint32_t)parts : 16;
-	ak_arr *a = ak_arr_new(AK_K_REF, NULL, cap);
+	ak_arr *a = ak_arr_new_raw(AK_K_REF, NULL, cap);
 	a->h.flags = 1;
 	ak_val *v = ak_arr_vals(a);
 	size_t start = 0;
 	uint32_t k = 0;
 	if (sep->len == 1) {
 		const char *end = s->data + s->len;
-		for (const char *q = s->data; k + 1 < parts;) {
-			const char *at = ak_find_byte(q, end, sep->data[0]);
+		const char *q = s->data;
+		char sc = sep->data[0];
+#if defined(AK_STR_SIMD_NEON)
+		uint8x16_t vsc = vdupq_n_u8((uint8_t)sc);
+		const char *scan = q;
+		while (end - scan >= 16 && k + 1 < parts) {
+			uint64_t m = str_neon_mask(vceqq_u8(vld1q_u8((const uint8_t *)scan), vsc));
+			while (m) {
+				const char *at = scan + (__builtin_ctzll(m) >> 2);
+				v[k++].p = ak_piece(&p, q, (size_t)(at - q));
+				q = at + 1;
+				if (k + 1 >= parts) break;
+				m &= m - 1;
+			}
+			scan += 16;
+		}
+		start = (size_t)(q - s->data);
+		for (const char *tail = q > scan ? q : scan; k + 1 < parts;) {
+			const char *at = ak_find_byte(tail, end, sc);
+			if (!at) break;
+			v[k++].p = ak_piece(&p, q, (size_t)(at - q));
+			q = tail = at + 1;
+			start = (size_t)(q - s->data);
+		}
+#elif defined(AK_STR_SIMD_SSE2)
+		__m128i vsc = _mm_set1_epi8(sc);
+		const char *scan = q;
+		while (end - scan >= 16 && k + 1 < parts) {
+			int m = _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)scan), vsc));
+			while (m) {
+				const char *at = scan + __builtin_ctz((unsigned)m);
+				v[k++].p = ak_piece(&p, q, (size_t)(at - q));
+				q = at + 1;
+				if (k + 1 >= parts) break;
+				m &= m - 1;
+			}
+			scan += 16;
+		}
+		start = (size_t)(q - s->data);
+		for (const char *tail = q > scan ? q : scan; k + 1 < parts;) {
+			const char *at = ak_find_byte(tail, end, sc);
+			if (!at) break;
+			v[k++].p = ak_piece(&p, q, (size_t)(at - q));
+			q = tail = at + 1;
+			start = (size_t)(q - s->data);
+		}
+#elif defined(AK_STR_SIMD_WASM)
+		v128_t vsc = wasm_i8x16_splat((int8_t)sc);
+		const char *scan = q;
+		while (end - scan >= 16 && k + 1 < parts) {
+			int m = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(scan), vsc));
+			while (m) {
+				const char *at = scan + __builtin_ctz((unsigned)m);
+				v[k++].p = ak_piece(&p, q, (size_t)(at - q));
+				q = at + 1;
+				if (k + 1 >= parts) break;
+				m &= m - 1;
+			}
+			scan += 16;
+		}
+		start = (size_t)(q - s->data);
+		for (const char *tail = q > scan ? q : scan; k + 1 < parts;) {
+			const char *at = ak_find_byte(tail, end, sc);
+			if (!at) break;
+			v[k++].p = ak_piece(&p, q, (size_t)(at - q));
+			q = tail = at + 1;
+			start = (size_t)(q - s->data);
+		}
+#else
+		for (; k + 1 < parts;) {
+			const char *at = ak_find_byte(q, end, sc);
 			if (!at) break;
 			v[k++].p = ak_piece(&p, q, (size_t)(at - q));
 			q = at + 1;
 			start = (size_t)(q - s->data);
 		}
+#endif
 	}
 	while (k + 1 < parts) {
 		int64_t at = ak_mem_find(s->data + start, s->len - start, sep->data, sep->len);
@@ -1655,7 +2152,7 @@ bool ak_str_to_float(const ak_str *s, double *out) {
 			*out = neg ? -v : v;
 			return true;
 		}
-		if (eisel_lemire(m, e10, neg, out)) return true;
+		if (ak_eisel_lemire(m, e10, neg, out)) return true;
 	}
 	char *e;
 	double v = strtod(s->data, &e);
@@ -1664,9 +2161,8 @@ bool ak_str_to_float(const ak_str *s, double *out) {
 	return true;
 }
 
-char *ak_strb_room(ak_strb *b, size_t n) {
+char *ak_strb_room_slow(ak_strb *b, size_t n) {
 	if (!b->b.data) {
-		if (n <= sizeof b->small - b->n) return b->small + b->n;
 		// Outgrown: what it holds moves to the heap.
 		ak_buf_reserve(&b->b, b->n + n > 256 ? b->n + n : 256);
 		memcpy(b->b.data, b->small, b->n);
@@ -1675,6 +2171,10 @@ char *ak_strb_room(ak_strb *b, size_t n) {
 	}
 	ak_buf_reserve(&b->b, n);
 	return (char *)b->b.data + b->b.len;
+}
+
+char *ak_strb_room(ak_strb *b, size_t n) {
+	return ak_strb_room_fast(b, n);
 }
 
 ak_buf *ak_strb_buf(ak_strb *b) {
@@ -1690,7 +2190,9 @@ ak_buf *ak_strb_buf(ak_strb *b) {
 
 void ak_strb_cstr(ak_strb *b, const char *s, size_t n) {
 	if (!n) return;
-	memcpy(ak_strb_room(b, n), s, n);
+	char *w = ak_strb_room_fast(b, n);
+	if (n <= 16) copy_small(w, s, n);
+	else memcpy(w, s, n);
 	ak_strb_wrote(b, n);
 }
 
@@ -1709,8 +2211,8 @@ void ak_strb_int(ak_strb *b, int64_t v) {
 
 void ak_strb_uint(ak_strb *b, uint64_t v) {
 	char buf[24];
-	int n = snprintf(buf, sizeof buf, "%llu", (unsigned long long)v);
-	ak_strb_cstr(b, buf, (size_t)n);
+	char *p = ak_uint_digits(v, buf + sizeof buf);
+	ak_strb_cstr(b, p, (size_t)(buf + sizeof buf - p));
 }
 
 void ak_strb_float(ak_strb *b, double v) {
@@ -1774,9 +2276,14 @@ void ak_strb_free(ak_strb *b) {
 }
 
 ak_bytes *ak_bytes_new(const void *p, size_t n) {
+	if (p && n) {
+		ak_bytes *o = ak_obj_new_raw(AK_TAG_BYTES, sizeof(ak_bytes) + n);
+		o->len = (uint32_t)n;
+		memcpy(o->data, p, n);
+		return o;
+	}
 	ak_bytes *o = ak_obj_new(AK_TAG_BYTES, sizeof(ak_bytes) + n);
 	o->len = (uint32_t)n;
-	if (n && p) memcpy(o->data, p, n);  // p NULL: zeros
 	return o;
 }
 

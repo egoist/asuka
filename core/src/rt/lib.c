@@ -382,7 +382,7 @@ static ak_val str_fields(ak_val *args, uint32_t n) {
 	// throughout is made at about its size, not grown (each growth a
 	// copy, the old buffer and the new both held as it's made).
 	uint32_t len = 0, cap = fields_guess(s);
-	ak_arr *a = ak_arr_new(AK_K_REF, NULL, cap);
+	ak_arr *a = ak_arr_new_raw(AK_K_REF, NULL, cap);
 	a->h.flags = 1;
 	ak_val *v = ak_arr_vals(a);
 	const char *p = s->data, *end = p + s->len;
@@ -414,7 +414,7 @@ static ak_val str_lines(ak_val *args, uint32_t n) {
 	uint32_t lines = 0;
 	for (const char *q = s->data, *end = s->data + s->len; (q = memchr(q, '\n', (size_t)(end - q))); q++) lines++;
 	if (s->len && s->data[s->len - 1] != '\n') lines++;
-	ak_arr *a = ak_arr_new(AK_K_REF, NULL, lines);
+	ak_arr *a = ak_arr_new_raw(AK_K_REF, NULL, lines);
 	a->h.flags = 1;
 	ak_val *v = ak_arr_vals(a);
 	ak_pieces p;
@@ -673,30 +673,37 @@ static size_t code_points(const char *s, size_t n) {
 }
 
 static void fill_n(ak_strb *b, const fspec *f, int64_t n) {
-	for (int64_t i = 0; i < n; i++) ak_strb_cstr(b, f->fill, f->filln);
+	if (n <= 0) return;
+	if (AK_LIKELY(f->filln == 1)) {
+		memset(ak_strb_room_fast(b, (size_t)n), f->fill[0], (size_t)n);
+		ak_strb_wrote(b, (size_t)n);
+		return;
+	}
+	for (int64_t i = 0; i < n; i++) ak_strb_put_small(b, f->fill, f->filln);
 }
 
 // fspec_put writes head (a sign, a 0x) and body padded to the width
 // into b: aligned as f says, else as def ('>' a number's, '<' text's).
-static void fspec_put(ak_strb *b, const fspec *f, const char *head, size_t headn, const char *body, size_t bodyn, char def) {
-	int64_t pad = f->width - (int64_t)(code_points(head, headn) + code_points(body, bodyn));
+static void fspec_put(ak_strb *b, const fspec *f, const char *head, size_t headn, const char *body, size_t bodyn, char def, bool ascii) {
+	size_t w = ascii ? headn + bodyn : code_points(head, headn) + code_points(body, bodyn);
+	int64_t pad = f->width - (int64_t)w;
 	char align = f->align ? f->align : def;
 	if (pad <= 0) align = 0;
 	switch (align) {
 	case '<':
-		ak_strb_cstr(b, head, headn), ak_strb_cstr(b, body, bodyn), fill_n(b, f, pad);
+		ak_strb_put_small(b, head, headn), ak_strb_put_small(b, body, bodyn), fill_n(b, f, pad);
 		break;
 	case '>':
-		fill_n(b, f, pad), ak_strb_cstr(b, head, headn), ak_strb_cstr(b, body, bodyn);
+		fill_n(b, f, pad), ak_strb_put_small(b, head, headn), ak_strb_put_small(b, body, bodyn);
 		break;
 	case '^':
-		fill_n(b, f, pad / 2), ak_strb_cstr(b, head, headn), ak_strb_cstr(b, body, bodyn), fill_n(b, f, pad - pad / 2);
+		fill_n(b, f, pad / 2), ak_strb_put_small(b, head, headn), ak_strb_put_small(b, body, bodyn), fill_n(b, f, pad - pad / 2);
 		break;
 	case '=':
-		ak_strb_cstr(b, head, headn), fill_n(b, f, pad), ak_strb_cstr(b, body, bodyn);
+		ak_strb_put_small(b, head, headn), fill_n(b, f, pad), ak_strb_put_small(b, body, bodyn);
 		break;
 	default:
-		ak_strb_cstr(b, head, headn), ak_strb_cstr(b, body, bodyn);
+		ak_strb_put_small(b, head, headn), ak_strb_put_small(b, body, bodyn);
 	}
 }
 
@@ -726,7 +733,7 @@ static void fmt_float(ak_strb *b, double x, const fspec *f) {
 		const char *word = x != x ? "NaN" : "Infinity";
 		fspec g = *f;
 		if (g.align == '=') g.align = 0, g.fill = " ";  // no zeros before Infinity
-		fspec_put(b, &g, head, headn, word, strlen(word), '>');
+		fspec_put(b, &g, head, headn, word, strlen(word), '>', true);
 		return;
 	}
 	int prec = f->prec >= 0 ? (int)(f->prec < 300 ? f->prec : 300) : 6;
@@ -745,13 +752,13 @@ static void fmt_float(ak_strb *b, double x, const fspec *f) {
 		n = z ? (int)(z - buf) : AK_FLOAT_FMT_MAX;
 	}
 	if (!f->group) {
-		fspec_put(b, f, head, headn, buf, (size_t)n, '>');
+		fspec_put(b, f, head, headn, buf, (size_t)n, '>', true);
 		return;
 	}
 	size_t whole = strcspn(buf, ".e%");
 	char g[AK_FLOAT_FMT_MAX * 4 / 3 + 4];
 	size_t gn = grouped(g, buf, whole, f->group, 3, buf + whole, (size_t)n - whole);
-	fspec_put(b, f, head, headn, g, gn, '>');
+	fspec_put(b, f, head, headn, g, gn, '>', true);
 }
 
 static void fmt_int(ak_strb *b, int64_t v, bool unsig, const fspec *fp) {
@@ -771,19 +778,30 @@ static void fmt_int(ak_strb *b, int64_t v, bool unsig, const fspec *fp) {
 	uint64_t u = unsig ? (uint64_t)v : v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
 	if (unsig) v = 0;  // no sign: u holds it
 	char digits[72];
-	int i = sizeof digits;
-	do {
-		digits[--i] = ds[u % (uint64_t)radix];
-		u /= (uint64_t)radix;
-	} while (u);
+	char *dp;
+	if (AK_LIKELY(radix == 10)) {
+		dp = ak_uint_digits(u, digits + sizeof digits);
+	} else {
+		int i = sizeof digits;
+		do {
+			digits[--i] = ds[u % (uint64_t)radix];
+			u /= (uint64_t)radix;
+		} while (u);
+		dp = digits + i;
+	}
+	size_t dn = (size_t)(digits + sizeof digits - dp);
 	char head[4];
 	size_t headn = 0;
 	if (v < 0) head[headn++] = '-';
 	else if (f.sign) head[headn++] = f.sign;
 	if (f.alt && *prefix) head[headn++] = prefix[0], head[headn++] = prefix[1];
+	if (!f.group) {
+		fspec_put(b, &f, head, headn, dp, dn, '>', true);
+		return;
+	}
 	char g[sizeof digits * 2];
-	size_t gn = grouped(g, digits + i, sizeof digits - (size_t)i, f.group, every, "", 0);
-	fspec_put(b, &f, head, headn, g, gn, '>');
+	size_t gn = grouped(g, dp, dn, f.group, every, "", 0);
+	fspec_put(b, &f, head, headn, g, gn, '>', true);
 }
 
 // fmt_text writes text by its fill, alignment, width and precision (the
@@ -797,7 +815,7 @@ static void fmt_text(ak_strb *b, const char *s, size_t len, const fspec *f) {
 		}
 		len = i;
 	}
-	fspec_put(b, f, "", 0, s, len, '<');
+	fspec_put(b, f, "", 0, s, len, '<', false);
 }
 
 void ak_strb_fmt(ak_strb *b, ak_val v, ak_kind k, const char *spec, size_t n) {
@@ -833,9 +851,27 @@ static ak_val str_fmt_text(ak_val *args, uint32_t n) { AK_UNUSED(n); return fmt_
 
 static ak_val str_repeat(ak_val *args, uint32_t n) {
 	AK_UNUSED(n);
-	ak_strb b = {0};
-	for (int64_t i = 0; i < A(1).i; i++) ak_strb_str(&b, STR(0));
-	RET_P(ak_strb_finish(&b));
+	ak_str *s = STR(0);
+	int64_t count = A(1).i;
+	if (count <= 0 || s->len == 0) RET_P(ak_str_empty());
+	if (count == 1) RET_P(ak_retain(s));
+	if ((uint64_t)count >= UINT32_MAX / s->len) ak_panic("out of memory (a string of %llu bytes)", (unsigned long long)count * s->len);
+	size_t total = (size_t)count * s->len;
+	ak_str *o = ak_str_raw(total);
+	if (s->len == 1) {
+		memset(o->data, s->data[0], total);
+	} else {
+		// Geometric doubling copy: O(log count) memcpys.
+		size_t filled = s->len;
+		memcpy(o->data, s->data, filled);
+		while (filled < total) {
+			size_t step = filled < total - filled ? filled : total - filled;
+			memcpy(o->data + filled, o->data, step);
+			filled += step;
+		}
+	}
+	o->h.flags = s->h.flags & (AK_STR_KNOWN | AK_STR_ASCII);
+	RET_P(o);
 }
 
 // str.join(parts, sep): the lengths summed first and the result made at
@@ -859,7 +895,7 @@ static ak_val str_join(ak_val *args, uint32_t n) {
 	}
 	if (total == 0) RET_P(ak_str_empty());
 	if (total >= UINT32_MAX) ak_panic("out of memory (a string of %llu bytes)", (unsigned long long)total);
-	ak_str *o = ak_str_new(NULL, (size_t)total);
+	ak_str *o = ak_str_raw((size_t)total);
 	char *w = o->data;
 	const char *sd = sep->data;
 	uint32_t sn = sep->len;
@@ -891,7 +927,7 @@ static ak_val str_chars(ak_val *args, uint32_t n) {
 static ak_val str_codepoints(ak_val *args, uint32_t n) {
 	AK_UNUSED(n);
 	const ak_str *s = STR(0);
-	ak_arr *a = ak_arr_new(AK_K_INT, NULL, s->len);
+	ak_arr *a = ak_arr_new_raw(AK_K_INT, NULL, s->len);
 	for (size_t i = 0; i < s->len;) ak_arr_vals(a)[a->len++].i = ak_utf8_decode(s->data, s->len, &i);
 	RET_P(a);
 }
@@ -1751,60 +1787,137 @@ static void radix_sort(ak_val *v, uint32_t n, bool unsig) {
 }
 
 // Strings, in their natural order, sorted by their first 8 bytes (a
-// big-endian integer, 0s past the end) held beside them: most
-// comparisons are of two integers in the array being sorted, not of
-// two strings each somewhere else in memory, a cache miss each; equal
-// keys compare the strings. (The keys order as the strings do: bytes,
-// then length, a shorter string's 0s first.)
+// big-endian integer, 0s past the end) held beside them: an in-place
+// 8-bit MSD (American flag) radix sort splits large arrays without
+// comparing strings or allocating a merge buffer; equal 8-byte prefixes
+// advance by 8 bytes when non-NUL, and small buckets or NUL-ended ties
+// finish with insertion/merge sort.
 typedef struct {
 	uint64_t key;
 	const ak_str *s;
 } str_key;
 
-static inline uint64_t prefix_key(const ak_str *s) {
+static inline uint64_t prefix_key_at(const ak_str *s, uint32_t off) {
+	if (off >= s->len) return 0;
+	uint32_t rem = s->len - off;
+	const char *p = s->data + off;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	if (AK_LIKELY(rem >= 8)) {
+		uint64_t w;
+		memcpy(&w, p, 8);
+		return __builtin_bswap64(w);
+	}
+	uint64_t w = 0;
+	memcpy(&w, p, rem);
+	return __builtin_bswap64(w);
+#else
 	uint8_t b[8] = {0};
-	memcpy(b, s->data, s->len < 8 ? s->len : 8);
+	memcpy(b, p, rem < 8 ? rem : 8);
 	uint64_t k = 0;
 	for (int i = 0; i < 8; i++) k = k << 8 | b[i];
 	return k;
+#endif
 }
 
-static inline bool str_key_lt(sort_ctx *c, str_key a, str_key b) {
-	AK_UNUSED(c);
+static inline bool str_key_lt(str_key a, str_key b) {
 	return a.key != b.key ? a.key < b.key : ak_str_cmp(a.s, b.s) < 0;
 }
 
-static void msort_str(sort_ctx *c, str_key *v, str_key *tmp, uint32_t n) {
-	if (n < 2) return;
-	if (n <= 12) {
-		for (uint32_t i = 1; i < n; i++) {
-			str_key x = v[i];
-			uint32_t j = i;
-			while (j > 0 && str_key_lt(c, x, v[j - 1])) {
-				v[j] = v[j - 1];
-				j--;
-			}
-			v[j] = x;
+static void isort_str(str_key *v, uint32_t n) {
+	for (uint32_t i = 1; i < n; i++) {
+		str_key x = v[i];
+		uint32_t j = i;
+		while (j > 0 && str_key_lt(x, v[j - 1])) {
+			v[j] = v[j - 1];
+			j--;
 		}
+		v[j] = x;
+	}
+}
+
+static void msort_str(str_key *v, str_key *tmp, uint32_t n) {
+	if (n < 2) return;
+	if (n <= 16) {
+		isort_str(v, n);
 		return;
 	}
 	uint32_t h = n / 2;
-	msort_str(c, v, tmp, h);
-	msort_str(c, v + h, tmp, n - h);
-	if (!str_key_lt(c, v[h], v[h - 1])) return;  // in order already
+	msort_str(v, tmp, h);
+	msort_str(v + h, tmp, n - h);
+	if (!str_key_lt(v[h], v[h - 1])) return;  // in order already
 	memcpy(tmp, v, sizeof(str_key) * h);
 	uint32_t i = 0, j = h, k = 0;
-	while (i < h && j < n) v[k++] = str_key_lt(c, v[j], tmp[i]) ? v[j++] : tmp[i++];
+	while (i < h && j < n) v[k++] = str_key_lt(v[j], tmp[i]) ? v[j++] : tmp[i++];
 	while (i < h) v[k++] = tmp[i++];
 }
 
+// radix_str_stable: stable 8-bit MSD radix sort ping-ponging between
+// src and dst; final sorted output is written into dst if dst_is_out,
+// else into src.
+static void radix_str_stable(str_key *src, str_key *dst, uint32_t n, uint32_t off, bool dst_is_out) {
+	if (n <= 24) {
+		str_key *out = src;
+		if (dst_is_out) {
+			memcpy(dst, src, sizeof(str_key) * n);
+			out = dst;
+		}
+		isort_str(out, n);
+		return;
+	}
+	uint64_t lo = UINT64_MAX, hi = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		uint64_t k = src[i].key;
+		lo = k < lo ? k : lo;
+		hi = k > hi ? k : hi;
+	}
+	if (lo == hi) {
+		if ((lo & 0xff) != 0 && off < 256) {
+			uint32_t next_off = off + 8;
+			for (uint32_t i = 0; i < n; i++) src[i].key = prefix_key_at(src[i].s, next_off);
+			radix_str_stable(src, dst, n, next_off, dst_is_out);
+			return;
+		}
+		if (dst_is_out) {
+			memcpy(dst, src, sizeof(str_key) * n);
+			msort_str(dst, src, n);
+		} else {
+			msort_str(src, dst, n);
+		}
+		return;
+	}
+	int top = 63 - __builtin_clzll(lo ^ hi);
+	int shift = top >= 7 ? top - 7 : 0;
+	uint32_t count[256] = {0}, pos[256];
+	for (uint32_t i = 0; i < n; i++) count[(src[i].key >> shift) & 0xff]++;
+	uint32_t sum = 0;
+	for (int d = 0; d < 256; d++) {
+		pos[d] = sum;
+		sum += count[d];
+	}
+	for (uint32_t i = 0; i < n; i++) {
+		str_key x = src[i];
+		dst[pos[(x.key >> shift) & 0xff]++] = x;
+	}
+	uint32_t at = 0;
+	for (int d = 0; d < 256; d++) {
+		uint32_t c = count[d];
+		if (c == 1) {
+			if (!dst_is_out) src[at] = dst[at];
+		} else if (c > 1) {
+			radix_str_stable(dst + at, src + at, c, off, !dst_is_out);
+		}
+		at += c;
+	}
+}
+
 static void sort_strs(sort_ctx *c, ak_val *v, uint32_t n) {
-	// The keys, then the merges' room: a left half's.
-	str_key *keys = ak_alloc_raw(sizeof(str_key) * ((size_t)n + n / 2 + 1));
-	for (uint32_t i = 0; i < n; i++) keys[i] = (str_key){prefix_key(v[i].p), v[i].p};
-	msort_str(c, keys, keys + n, n);
+	AK_UNUSED(c);
+	str_key *buf = ak_alloc_raw(sizeof(str_key) * (size_t)n * 2);
+	str_key *keys = buf, *tmp = buf + n;
+	for (uint32_t i = 0; i < n; i++) keys[i] = (str_key){prefix_key_at(v[i].p, 0), v[i].p};
+	radix_str_stable(keys, tmp, n, 0, false);
 	for (uint32_t i = 0; i < n; i++) v[i].p = (void *)keys[i].s;
-	ak_free(keys);
+	ak_free(buf);
 }
 
 // sort_vals sorts v as c says.
@@ -2446,7 +2559,7 @@ static ak_val bytes_hex(ak_val *args, uint32_t n) {
 static ak_val bytes_from(ak_val *args, uint32_t n) {
 	AK_UNUSED(n);
 	ak_arr *a = ARR(0);
-	ak_bytes *r = ak_bytes_new(NULL, a->len);
+	ak_bytes *r = ak_bytes_raw(a->len);
 	if (a->elem == AK_E_U8) {
 		if (a->len) memcpy(r->data, a->items, a->len);
 	} else {
@@ -2460,7 +2573,7 @@ static ak_val bytes_to_array(ak_val *args, uint32_t n) {
 	AK_UNUSED(n);
 	const ak_bytes *b = BYTES(0);
 	uint32_t len = blen(b);
-	ak_arr *a = ak_arr_new_packed(AK_K_INT, AK_E_U8, len);  // packed: a byte each, as bytes
+	ak_arr *a = ak_arr_new_packed_raw(AK_K_INT, AK_E_U8, len);  // packed: a byte each, as bytes
 	if (len) memcpy(a->items, b->data, len);
 	a->len = len;
 	RET_P(a);
@@ -2505,7 +2618,7 @@ static ak_val bytes_slice(ak_val *args, uint32_t n) {
 static ak_val bytes_concat(ak_val *args, uint32_t n) {
 	AK_UNUSED(n);
 	uint32_t a = blen(BYTES(0)), b = blen(BYTES(1));
-	ak_bytes *r = ak_bytes_new(NULL, (size_t)a + b);
+	ak_bytes *r = ak_bytes_raw((size_t)a + b);
 	if (a) memcpy(r->data, BYTES(0)->data, a);
 	if (b) memcpy(r->data + a, BYTES(1)->data, b);
 	RET_P(r);
